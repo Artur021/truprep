@@ -181,7 +181,7 @@ function renderSide() {
   }
   $('#problems').innerHTML = '';
   for (const pr of sc.problems) { const div = document.createElement('div'); div.textContent = pr.text; $('#problems').append(div); }
-  for (const f of sc.failed) { const div = document.createElement('div'); div.textContent = `${f}: не поместилась на платформу`; $('#problems').append(div); }
+  for (const f of sc.failed) { const div = document.createElement('div'); div.textContent = `${f}: не поместилась — уберите её и рассчитайте отдельной платформой`; $('#problems').append(div); }
   const sel = sc.parts.find((d) => d.id === S.sel);
   $('#sel').hidden = !sel;
   if (sel) {

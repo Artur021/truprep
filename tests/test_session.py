@@ -36,6 +36,15 @@ def test_session_roundtrip(tmp_path):
     q = s.parts[1]
     s.move(1, p.place.dx, p.place.dy)
     assert any(pr["kind"] == "overlap" for pr in s.check())
+    s.move(1, 200, 0)                                        # за платформой — сохранять нельзя
+    assert any(pr["kind"] == "outside" for pr in s.check())
+    s.build(str(tmp_path / "bad"))
+    time.sleep(0.2)
+    for _ in range(100):
+        if not s.status["busy"]:
+            break
+        time.sleep(0.1)
+    assert "Не сохраняю" in s.status["error"] and not (tmp_path / "bad" / "Slices.WZA").exists()
     s.move(1, p.place.dx + 15, p.place.dy)
     assert not s.check()
     assert s.tilt(1, "x", 5)["ok"] and q.tilt[0] == 5

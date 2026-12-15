@@ -148,9 +148,13 @@ class Session:
             for pl in lr.placed:
                 self.parts[pl.index].place = pl
             self.failed = [self.parts[i].name for i in lr.failed]
-            # не поместившиеся — за край, чтобы техник видел и решал
-            for k, i in enumerate(lr.failed):
-                self.parts[i].place = Placed(i, 0.0, 60.0 + 15 * k, 0.0)
+            # не поместившиеся — рядом с платформой, целиком за краем, чтобы техник видел и решал
+            x = self.lay.plate_d / 2 + 5
+            for i in lr.failed:
+                b = self.parts[i].mesh.bounds
+                w = b[1, 0] - b[0, 0]
+                self.parts[i].place = Placed(i, 0.0, x + w / 2, 0.0)
+                x += w + 5
             self._edit("auto_layout", strategy=lr.strategy, failed=self.failed)
 
     def auto_layout(self):
@@ -260,6 +264,7 @@ class Session:
             p = self._part(pid)
             old = (p.place.dx, p.place.dy)
             p.place = Placed(p.id, p.place.angle, float(dx), float(dy))
+            self.failed = [f for f in self.failed if f != p.name]
             self._edit("move", p, frm=[round(v, 3) for v in old], to=[round(float(dx), 3), round(float(dy), 3)])
             return {"ok": True, "part": self._part_json(p), "problems": self.check()}
 
@@ -306,6 +311,7 @@ class Session:
     def remove_part(self, pid) -> dict:
         with self.lock:
             p = self.parts.pop(int(pid))
+            self.failed = [f for f in self.failed if f != p.name]
             for k, q in enumerate(self.parts):
                 q.id = k
                 q.supports = [GenSupport(k, g.x, g.y, g.z_top) for g in q.supports]
@@ -338,18 +344,20 @@ class Session:
             m, mx0, my0 = _rotate_mask(img, x0, y0, p.place.angle, cell)
             u = int(round((mx0 + p.place.dx - org) / cell))
             v = int(round((my0 + p.place.dy - org) / cell))
+            # радиусы по самой детали, без обрезки по растру платформы
+            vv, uu = np.nonzero(m)
+            rr = np.hypot(org + (u + uu + 0.5) * cell, org + (v + vv + 0.5) * cell) if len(uu) else np.zeros(1)
+            if rr.min() > R:
+                out.append({"kind": "outside", "parts": [p.id], "text": f"{p.name}: не на платформе"})
+                continue
+            if rr.max() > R + cell:
+                out.append({"kind": "outside", "parts": [p.id],
+                            "text": f"{p.name}: выходит за рабочую зону на {rr.max() - R:.1f} мм"})
             canvas = np.zeros((n, n), np.uint8)
             h, w = m.shape
             u0, v0, u1, v1 = max(u, 0), max(v, 0), min(u + w, n), min(v + h, n)
-            if u1 <= u0 or v1 <= v0:
-                out.append({"kind": "outside", "parts": [p.id], "text": f"{p.name}: за пределами платформы"})
-                continue
-            canvas[v0:v1, u0:u1] = m[v0 - v:v1 - v, u0 - u:u1 - u]
-            vv, uu = np.nonzero(canvas)
-            rad = np.hypot(org + (uu + 0.5) * cell, org + (vv + 0.5) * cell).max() if len(uu) else 0
-            if rad > R + cell or (u1 - u0) < w or (v1 - v0) < h:
-                out.append({"kind": "outside", "parts": [p.id],
-                            "text": f"{p.name}: выходит за рабочую зону на {max(rad - R, cell):.1f} мм"})
+            if u1 > u0 and v1 > v0:
+                canvas[v0:v1, u0:u1] = m[v0 - v:v1 - v, u0 - u:u1 - u]
             masks.append((p, canvas))
         for a in range(len(masks)):
             da = cv2.dilate(masks[a][1], kern)
@@ -384,8 +392,10 @@ class Session:
             sources = [p.source for p in parts]
             log = list(self.log)
             auto = {p.name: p.auto_supports for p in parts}
-        if any(pr["kind"] == "overlap" for pr in probs):
-            raise RuntimeError("Детали пересекаются — сначала разведите их (см. список проблем)")
+        if probs:
+            raise RuntimeError("Не сохраняю: " + "; ".join(pr["text"] for pr in probs)
+                               + ". Разведите детали или уберите лишние (не поместившуюся деталь "
+                                 "можно рассчитать отдельной платформой)")
         out_dir.mkdir(parents=True, exist_ok=True)
         t = self.recipe.thickness
         n = int(math.ceil(max(m.bounds[1, 2] for m in meshes) / t))
