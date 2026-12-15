@@ -199,8 +199,21 @@ def serve(port: int = PORT, window: bool = True, workers: int | None = None):
             pass
 
 
+def _log_to_file():
+    """В .exe без консоли stdout/stderr нет — пишем журнал в файл, чтобы было что прислать при сбое."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "truprep"
+    base.mkdir(parents=True, exist_ok=True)
+    f = open(base / "truprep.log", "a", encoding="utf-8", buffering=1)
+    f.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} запуск ===\n")
+    sys.stdout = sys.stdout or f
+    sys.stderr = sys.stderr or f
+
+
 def main(argv=None):
     multiprocessing.freeze_support()
+    _log_to_file()
     argv = sys.argv[1:] if argv is None else argv
     port = PORT
     if "--port" in argv:
