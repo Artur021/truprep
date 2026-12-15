@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -20,3 +22,16 @@ jobs:
         run: python packaging/smoke_exe.py dist/truprep/truprep.exe
       - uses: actions/upload-artifact@v4
         with: { name: truprep-windows, path: dist/truprep }
+      - name: архив для выпуска
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path dist/truprep -DestinationPath truprep-${{ github.ref_name }}-windows.zip
+      - name: выпуск (Releases)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: truprep-${{ github.ref_name }}-windows.zip
+          body: |
+            truprep ${{ github.ref_name }} для Windows 10/11.
+            Распаковать архив целиком, запустить truprep\truprep.exe.
+            ТЕСТОВАЯ ВЕРСИЯ: файлы не отправлять на принтер, пока не прошла тестовая печать.
