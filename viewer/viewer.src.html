@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Просмотр платформы WZA</title>
+<meta name="claude:search" content="Просмотрщик файлов WZA для металлического 3D-принтера TRUMPF TruPrint: перетащите Slices.WZA и листайте слои платформы. Показывает поддержки, контуры и штриховку лазера, параметры экспозиции, проверку контрольной суммы и предупреждения. Похож на предпросмотр слоёв в слайсере, в стиле технического паспорта.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ecf8);--mute:light-dark(#55607a,#97a2bd);--zone:light-dark(#eef2ff,#141a2e);--line:light-dark(#d3dbf5,#27304d);--cobalt:#1240e0;--sup:light-dark(#8a94ad,#6f7a96);--con:light-dark(#1240e0,#7d9bff);--hat:light-dark(#e2462f,#ff7a5c);--ok:light-dark(#0f7a3d,#4cd38a);--bad:light-dark(#c0261b,#ff6b5e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Space Grotesk",Inter,sans-serif}
+button,input,label{font:inherit}
+button{min-height:44px;padding:0 16px;border:1px solid var(--line);background:var(--zone);color:var(--ink);border-radius:6px;cursor:pointer}
+button:focus-visible,input:focus-visible,label:focus-within{outline:3px solid var(--cobalt);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--cobalt);color:#fff;padding:14px max(16px,3vw);display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+header h1{margin:0;font-size:clamp(24px,3vw,34px);line-height:1.05;font-weight:600;flex:1 1 260px}
+header p{margin:2px 0 0;font:14px/1.4 Inter,sans-serif;opacity:.85}
+#open{background:#fff;color:#0b0d12;border:0;font-weight:600;display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:6px;cursor:pointer}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#note{margin:0;padding:8px max(16px,3vw);background:var(--zone);color:var(--mute);font-size:14px;border-bottom:1px solid var(--line)}
+#note.err{color:var(--bad)}
+</style>
+<header>
+  <div style="flex:1 1 260px"><h1>Просмотр платформы WZA</h1><p id="fname">TRUMPF TruPrint · файл не открыт</p></div>
+  <label id="open" for="file">Открыть WZA<input id="file" type="file" accept=".wza,.WZA"></label>
+</header>
+<p id="note">Пример: синтетическая платформа, не ваши данные. Перетащите сюда Slices.WZA из папки CAMbridge — файл разбирается прямо в браузере и никуда не отправляется.</p>
+
+<style>
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,340px);gap:0;min-height:calc(100% - 140px)}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}}
+#stage{display:flex;flex-direction:column;border-right:1px solid var(--line)}
+#wrap{position:relative;flex:1;min-height:360px;background:var(--bg)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+#top{position:absolute;left:10px;right:10px;top:10px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:6px;pointer-events:none}#top label{pointer-events:auto}
+#zlab{font:600 15px/1.3 "Space Grotesk",sans-serif;background:var(--bg);padding:4px 8px;border-radius:4px}
+#tog{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+#tog label{display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:14px;cursor:pointer;min-height:36px}
+#tog i{width:14px;height:3px;display:inline-block;border-radius:2px}
+#ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px max(12px,2vw);border-top:1px solid var(--line)}
+#ctl input[type=range]{flex:1 1 200px;accent-color:var(--cobalt);height:44px}
+#ctl .num{font-size:15px;color:var(--mute);min-width:5em;text-align:right}
+#prof{display:block;width:100%;height:64px;cursor:pointer;border-top:1px solid var(--line)}
+</style>
+<main>
+<section id="stage">
+  <div id="wrap">
+    <canvas id="cv" aria-label="Текущий слой платформы"></canvas>
+    <div id="top"><div id="zlab"></div>
+    <div id="tog">
+      <label><input type="checkbox" id="t-support" checked><i style="background:var(--sup)"></i>Поддержки</label>
+      <label><input type="checkbox" id="t-contour" checked><i style="background:var(--con)"></i>Контуры</label>
+      <label><input type="checkbox" id="t-hatch" checked><i style="background:var(--hat)"></i>Штриховка</label>
+    </div></div>
+  </div>
+  <div id="ctl">
+    <button id="prev" aria-label="Слой ниже">−</button>
+    <input id="layer" type="range" min="1" max="1" value="1" aria-label="Номер слоя">
+    <button id="next" aria-label="Слой выше">+</button>
+    <button id="fit">Вписать</button>
+    <span class="num" id="lnum"></span>
+  </div>
+  <canvas id="prof" aria-label="Длина траекторий по слоям: серым поддержки, синим детали. Нажмите, чтобы перейти к слою"></canvas>
+</section>
+
+<style>
+aside{padding:18px max(16px,2vw);display:flex;flex-direction:column;gap:18px;background:var(--zone)}
+aside h2{margin:0 0 8px;font-size:18px;font-weight:600}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.figs div{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.figs b{display:block;font:600 26px/1.1 "Space Grotesk",sans-serif}
+.figs span{font-size:13px;color:var(--mute)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+#chk{font-weight:600}
+#iss{margin:0;padding-left:18px;font-size:14px}
+#parts{margin:0;padding-left:18px;font-size:14px;overflow-wrap:anywhere}
+.small{font-size:13px;color:var(--mute);margin:6px 0 0}
+</style>
+<aside>
+  <div>
+    <h2>Платформа</h2>
+    <div class="figs">
+      <div><b id="f-layers">—</b><span>слоёв</span></div>
+      <div><b id="f-height">—</b><span>высота, мм</span></div>
+      <div><b id="f-parts">—</b><span>деталей</span></div>
+      <div><b id="f-start">—</b><span>детали с высоты, мм</span></div>
+    </div>
+    <p id="chk" class="small"></p>
+  </div>
+  <div>
+    <h2>Параметры лазера</h2>
+    <div class="scroll"><table><thead><tr><th>Что</th><th>мм/с</th><th>Вт</th><th>Путь, м</th></tr></thead><tbody id="ex"></tbody></table></div>
+    <p class="small">Скорость и мощность — так их записал CAMbridge в файл; трактовка полей наша.</p>
+  </div>
+  <div>
+    <h2>Проверки</h2>
+    <ul id="iss"></ul>
+  </div>
+  <div>
+    <h2>Детали в задании</h2>
+    <ol id="parts"></ol>
+  </div>
+</aside>
+</main>
+
+<script>
+/*WZA_JS*/
+</script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),pc=$('prof'),pctx=pc.getContext('2d'),slider=$('layer');
+const show={support:true,contour:true,hatch:true};
+let W=null,S=null,cur=0,view={s:1,x:0,y:0},fitted=false;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const col=v=>{const e=document.createElement('i');e.style.color='var('+v+')';document.body.appendChild(e);const c=getComputedStyle(e).color;e.remove();return c};
+let C={};
+const readColors=()=>{C={sup:col('--sup'),con:col('--con'),hat:col('--hat'),line:col('--line'),mute:col('--mute'),zone:col('--zone'),ink:col('--ink')}};
+
+function sample(){
+  // Синтетическая платформа: 3 детали на трубчатых поддержках, как раскладывает CAMbridge
+  const parts=[{c:[-12,4],r:4.2},{c:[2,-9],r:3.4},{c:[14,6],r:5}],t=0.02,nL=700,start=400;
+  const w={checksumOk:true,thickness:t,parts:parts.map((p,i)=>({index:i,name:'пример-'+(i+1)})),layers:[],jobName:'Пример',comment:''};
+  const ring=(cx,cy,r,n)=>{const a=new Float32Array((n+1)*2);for(let k=0;k<=n;k++){const f=k/n*Math.PI*2;a[2*k]=cx+r*Math.cos(f);a[2*k+1]=cy+r*Math.sin(f)}return a};
+  for(let li=0;li<nL;li++){
+    const L=[];
+    parts.forEach((p,i)=>{
+      const z=(li-start)/(nL-start);
+      if(li<start){
+        for(let s=0;s<14;s++){const f=s/14*Math.PI*2,rr=p.r*0.55*(s%2?1:0.5);const rad=0.22+0.18*(1-li/start);
+          L.push({part:i,tag:'M',g:301,speed:1100,power:90,focus:0,pts:ring(p.c[0]+rr*Math.cos(f),p.c[1]+rr*Math.sin(f),rad,16)})}
+      }else{
+        const R=p.r*(0.75+0.25*Math.sin(Math.PI*Math.min(z*1.3,1)))*(z>0.92?Math.max(0.2,1-(z-0.92)*8):1);
+        const ang=((15+45*li)%180)*Math.PI/180,dx=Math.cos(ang),dy=Math.sin(ang),h=[],R3=R-0.18;
+        for(let o=-R3;o<=R3;o+=0.06){const l=Math.sqrt(Math.max(0,R3*R3-o*o));const mx=p.c[0]-dy*o,my=p.c[1]+dx*o;h.push(mx-dx*l,my-dy*l,mx+dx*l,my+dy*l)}
+        L.push({part:i,tag:'H',g:301,speed:800,power:80,focus:0,pts:new Float32Array(h)});
+        [[3,0.12],[2,0.06],[0,0]].forEach(([g,o])=>L.push({part:i,tag:'M',g,speed:700,power:80,focus:0,pts:ring(p.c[0],p.c[1],R-o,90)}));
+      }
+    });
+    w.layers.push(L);
+  }
+  return w;
+}
+
+function load(w,name,isSample){
+  W=w;S=summarize(w);fitted=false;
+  $('note').className='';
+  $('note').textContent=isSample?'Пример: синтетическая платформа, не ваши данные. Перетащите сюда Slices.WZA из папки CAMbridge — файл разбирается прямо в браузере и никуда не отправляется.':'Открыт файл '+name+'. Колесо мыши или щипок — масштаб, перетаскивание — сдвиг, стрелки ← → — слои.';
+  $('fname').textContent='TRUMPF TruPrint · '+name;
+  $('f-layers').textContent=w.layers.length;
+  $('f-height').textContent=(w.layers.length*w.thickness).toFixed(2).replace('.',',');
+  $('f-parts').textContent=w.parts.length;
+  $('f-start').textContent=S.firstPart<0?'—':(S.firstPart*w.thickness).toFixed(2).replace('.',',');
+  $('chk').textContent=isSample?'Пример построен на странице, контрольная сумма не проверяется.':w.checksumOk?'Контрольная сумма MD5 совпадает: файл не повреждён.':'Контрольная сумма MD5 НЕ совпадает: файл повреждён или изменён.';
+  $('chk').style.color=w.checksumOk?'var(--ok)':'var(--bad)';
+  const kn={support:'Поддержки',contour:'Контур',hatch:'Штриховка'},gn=g=>g===0?' (внешний)':g===2?' (2-й)':g===3?' (внутр.)':'';
+  $('ex').innerHTML=S.exposure.map(e=>'<tr><td>'+esc(kn[e.kind]+(e.kind==='contour'?gn(e.g):''))+'</td><td class="n">'+esc(e.speed??'—')+'</td><td class="n">'+esc(e.power??'—')+'</td><td class="n">'+esc((e.len/1000).toFixed(1).replace('.',','))+'</td></tr>').join('');
+  const iss=[...S.issues];
+  if(S.radius<=49.25)iss.unshift('Всё в пределах платформы Ø98,5 мм (до '+S.radius.toFixed(1).replace('.',',')+' мм от центра)');
+  if(!iss.some(s=>s.includes('незамкнут')))iss.push('Все контуры замкнуты');
+  $('iss').innerHTML=iss.map(s=>'<li>'+esc(s)+'</li>').join('');
+  $('parts').innerHTML=w.parts.map(p=>'<li>'+esc(p.name)+'</li>').join('');
+  slider.max=w.layers.length;
+  setLayer(S.firstPart>=0?Math.min(w.layers.length-1,S.firstPart+Math.round((w.layers.length-S.firstPart)/2)):0);
+  drawProfile();
+}
+
+function setLayer(i){
+  if(!W)return;cur=Math.max(0,Math.min(W.layers.length-1,i));slider.value=cur+1;
+  $('lnum').textContent=(cur+1)+' / '+W.layers.length;
+  const L=W.layers[cur],kinds=new Set(L.map(kindOf));
+  $('zlab').textContent='Слой '+(cur+1)+' · z = '+((cur+1)*W.thickness).toFixed(2).replace('.',',')+' мм'+(kinds.has('contour')?'':kinds.has('support')?' · только поддержки':'');
+  draw();drawProfile();
+}
+
+function size(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;if(c.width!==Math.round(r.width*d)||c.height!==Math.round(r.height*d)){c.width=Math.round(r.width*d);c.height=Math.round(r.height*d)}return [r.width,r.height,d]}
+
+function fit(){
+  const [w,h]=size(cv),bb=S.bbox,pad=24,sx=(w-2*pad)/Math.max(1,bb[2]-bb[0]),sy=(h-2*pad-40)/Math.max(1,bb[3]-bb[1]);
+  view.s=Math.min(sx,sy);view.x=w/2-view.s*(bb[0]+bb[2])/2;view.y=h/2+20+view.s*(bb[1]+bb[3])/2;fitted=true;
+}
+
+function draw(){
+  if(!W)return;const [w,h,d]=size(cv);if(!fitted)fit();
+  ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,w,h);
+  const X=x=>view.x+x*view.s,Y=y=>view.y-y*view.s;
+  ctx.strokeStyle=C.line;ctx.lineWidth=1;ctx.setLineDash([6,6]);ctx.beginPath();ctx.arc(X(0),Y(0),49.25*view.s,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+  ctx.beginPath();ctx.moveTo(X(-2),Y(0));ctx.lineTo(X(2),Y(0));ctx.moveTo(X(0),Y(-2));ctx.lineTo(X(0),Y(2));ctx.stroke();
+  const order=['hatch','support','contour'];
+  for(const k of order){
+    if(!show[k])continue;
+    ctx.strokeStyle=k==='hatch'?C.hat:k==='support'?C.sup:C.con;
+    ctx.lineWidth=k==='hatch'?Math.max(0.5,Math.min(1,view.s*0.03)):k==='contour'?1.2:1;
+    ctx.globalAlpha=k==='hatch'?0.75:1;ctx.beginPath();
+    for(const r of W.layers[cur]){
+      if(kindOf(r)!==k)continue;const p=r.pts,n=p.length/2;
+      if(r.tag==='M'){ctx.moveTo(X(p[0]),Y(p[1]));for(let i=1;i<n;i++)ctx.lineTo(X(p[2*i]),Y(p[2*i+1]))}
+      else for(let i=0;i+1<n;i+=2){ctx.moveTo(X(p[2*i]),Y(p[2*i+1]));ctx.lineTo(X(p[2*i+2]),Y(p[2*i+3]))}
+    }
+    ctx.stroke();ctx.globalAlpha=1;
+  }
+  const mm=view.s>=40?1:view.s>=8?5:10;ctx.fillStyle=C.mute;ctx.strokeStyle=C.mute;ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(16,h-16);ctx.lineTo(16+mm*view.s,h-16);ctx.stroke();ctx.font='13px Inter,sans-serif';ctx.fillText(mm+' мм',16,h-24);
+}
+
+function drawProfile(){
+  if(!S)return;const [w,h,d]=size(pc);pctx.setTransform(d,0,0,d,0,0);pctx.clearRect(0,0,w,h);
+  const n=S.profile.length,mx=Math.max(1,...S.profile.map(p=>p[0]+p[1])),bw=w/n;
+  pctx.fillStyle=C.zone;pctx.fillRect(0,0,w,h);
+  for(let i=0;i<n;i++){const [s,p]=S.profile[i],hs=s/mx*(h-14),hp=p/mx*(h-14);
+    pctx.fillStyle=C.sup;pctx.fillRect(i*bw,h-hs,Math.max(1,bw),hs);pctx.fillStyle=C.con;pctx.fillRect(i*bw,h-hs-hp,Math.max(1,bw),hp)}
+  pctx.fillStyle=C.ink;pctx.fillRect(cur*bw-1,0,Math.max(2,bw),h);
+  pctx.font='12px Inter,sans-serif';pctx.fillStyle=C.mute;pctx.fillText('Путь лазера по слоям: серым поддержки, синим детали',8,12);
+}
+
+slider.addEventListener('input',()=>setLayer(+slider.value-1));
+$('prev').onclick=()=>setLayer(cur-1);$('next').onclick=()=>setLayer(cur+1);
+$('fit').onclick=()=>{fitted=false;draw()};
+['support','contour','hatch'].forEach(k=>$('t-'+k).addEventListener('change',e=>{show[k]=e.target.checked;draw()}));
+pc.addEventListener('click',e=>{if(!S)return;const r=pc.getBoundingClientRect();setLayer(Math.floor((e.clientX-r.left)/r.width*S.profile.length))});
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;
+  if(e.key==='ArrowRight'||e.key==='ArrowUp'){setLayer(cur+(e.shiftKey?10:1));e.preventDefault()}
+  else if(e.key==='ArrowLeft'||e.key==='ArrowDown'){setLayer(cur-(e.shiftKey?10:1));e.preventDefault()}});
+
+cv.addEventListener('wheel',e=>{e.preventDefault();const r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,f=Math.exp(-e.deltaY*0.0015);
+  view.x=mx-(mx-view.x)*f;view.y=my-(my-view.y)*f;view.s*=f;draw()},{passive:false});
+const ptr=new Map();let last=null;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);cv.style.cursor='grabbing'});
+cv.addEventListener('pointermove',e=>{if(!ptr.has(e.pointerId))return;const p=ptr.get(e.pointerId);
+  if(ptr.size===1){view.x+=e.clientX-p[0];view.y+=e.clientY-p[1]}
+  else if(ptr.size===2){const o=[...ptr.entries()].find(([k])=>k!==e.pointerId)[1],d0=Math.hypot(p[0]-o[0],p[1]-o[1]),d1=Math.hypot(e.clientX-o[0],e.clientY-o[1]);
+    if(d0>0){const r=cv.getBoundingClientRect(),cx=(e.clientX+o[0])/2-r.left,cy=(e.clientY+o[1])/2-r.top,f=d1/d0;view.x=cx-(cx-view.x)*f;view.y=cy-(cy-view.y)*f;view.s*=f}}
+  ptr.set(e.pointerId,[e.clientX,e.clientY]);draw()});
+const up=e=>{ptr.delete(e.pointerId);if(!ptr.size)cv.style.cursor='grab'};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+
+function openFile(f){
+  if(!f)return;$('note').className='';$('note').textContent='Читаю '+f.name+' ('+(f.size/1048576).toFixed(1).replace('.',',')+' МБ)…';
+  f.arrayBuffer().then(ab=>{try{load(parseWZA(ab),f.name,false)}catch(err){$('note').className='err';$('note').textContent='Не удалось открыть '+f.name+': '+err.message}});
+}
+$('file').addEventListener('change',e=>openFile(e.target.files[0]));
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();openFile(e.dataTransfer.files[0])});
+
+const ro=new ResizeObserver(()=>{draw();drawProfile()});ro.observe(cv);ro.observe(pc);
+const mq=matchMedia('(prefers-color-scheme: dark)');
+const recolor=()=>{readColors();draw();drawProfile()};
+mq.addEventListener('change',recolor);
+const mo=new MutationObserver(recolor);mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+readColors();load(sample(),'пример','sample');
+}
+</script>
+</body>
+</html>

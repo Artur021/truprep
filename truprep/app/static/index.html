@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>truprep — подготовка печати TruPrint 1000</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <div class="brand">truprep <span id="ver"></span></div>
+    <div class="sub">TRUMPF TruPrint 1000 · Scheftner CoCr</div>
+  </header>
+
+  <section id="files">
+    <h2>1. Детали</h2>
+    <div class="path-row">
+      <button id="up" title="На уровень выше">↑</button>
+      <input id="path" spellcheck="false">
+      <button id="go" title="Открыть папку">→</button>
+    </div>
+    <ul id="dirs" class="list"></ul>
+    <ul id="stls" class="list"></ul>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="all"> все STL</label>
+      <span id="picked" class="muted"></span>
+    </div>
+    <button id="calc" class="primary">Рассчитать платформу</button>
+  </section>
+
+  <section id="platform" hidden>
+    <h2>2. Платформа</h2>
+    <ul id="parts" class="list parts"></ul>
+    <div id="sel" class="sel" hidden>
+      <div class="sel-name" id="sel-name"></div>
+      <div class="btns">
+        <button data-act="rot" data-v="-15" title="Повернуть против часовой (Shift+R)">⟲ 15°</button>
+        <button data-act="rot" data-v="15" title="Повернуть по часовой (R)">⟳ 15°</button>
+        <button data-act="tilt" data-axis="x" data-v="-5" title="Наклон вокруг X">X −5°</button>
+        <button data-act="tilt" data-axis="x" data-v="5">X +5°</button>
+        <button data-act="tilt" data-axis="y" data-v="-5" title="Наклон вокруг Y">Y −5°</button>
+        <button data-act="tilt" data-axis="y" data-v="5">Y +5°</button>
+      </div>
+      <div class="btns">
+        <button data-act="regen">Опоры заново</button>
+        <button data-act="remove" class="danger">Убрать деталь</button>
+      </div>
+      <div class="hint">Двигать: тянуть мышью в режиме «Выбор» или стрелки (Shift — по 5 мм).</div>
+    </div>
+    <button id="relayout">Разложить заново</button>
+    <div id="problems"></div>
+  </section>
+
+  <section id="save" hidden>
+    <h2>3. Сохранить</h2>
+    <input id="out" spellcheck="false">
+    <button id="build" class="primary">Сохранить WZA</button>
+    <div class="warn">Тестовая версия. Файл не отправлять на принтер, пока не прошла тестовая печать.</div>
+    <button id="openout" hidden>Открыть папку</button>
+  </section>
+
+  <footer id="status">
+    <div id="stage"></div>
+    <div class="bar"><div id="barfill"></div></div>
+    <div id="msg"></div>
+  </footer>
+</aside>
+
+<main id="view">
+  <div id="toolbar">
+    <div class="group" id="modes">
+      <button data-mode="select" class="on" title="Выбор и перенос детали (V)">Выбор</button>
+      <button data-mode="add" title="Добавить опору щелчком по детали (A)">+ Опора</button>
+      <button data-mode="del" title="Убрать опору щелчком по ней (D)">− Опора</button>
+    </div>
+    <div class="group">
+      <label class="chk"><input type="checkbox" id="t-hl" checked> нависания</label>
+      <label class="chk"><input type="checkbox" id="t-sup" checked> опоры</label>
+      <label class="chk"><input type="checkbox" id="t-rib" checked> рёбра</label>
+    </div>
+    <div class="group" id="views">
+      <button data-view="iso">3D</button>
+      <button data-view="top">Сверху</button>
+      <button data-view="bottom">Снизу</button>
+      <button data-view="front">Сбоку</button>
+    </div>
+  </div>
+  <div id="legend">
+    <span><i style="background:#c3c8cf"></i>деталь</span>
+    <span><i style="background:#ec7d84"></i>нужна опора</span>
+    <span><i style="background:#a3222b"></i>плоское снизу</span>
+    <span><i style="background:#2f5fb3"></i>опоры</span>
+  </div>
+  <div id="empty">Выберите STL слева и нажмите «Рассчитать платформу»</div>
+  <div id="toast"></div>
+  <div id="edits"></div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

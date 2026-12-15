@@ -1,0 +1,25 @@
+name: build truprep.exe
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pyinstaller pytest
+      - name: tests (без больших эталонов)
+        run: python -m pytest -q tests/test_layout.py tests/test_holes.py
+      - run: pyinstaller --noconfirm packaging/truprep.spec --distpath dist --workpath build
+      - name: smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/truprep/truprep.exe -ArgumentList "--no-window","--port","4799" -PassThru
+          Start-Sleep 15
+          (Invoke-WebRequest http://127.0.0.1:4799/api/ping -UseBasicParsing).Content
+          Stop-Process $p.Id
+      - uses: actions/upload-artifact@v4
+        with: { name: truprep-windows, path: dist/truprep }
