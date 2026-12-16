@@ -35,7 +35,12 @@ class SupportRecipe:
                                    # "rows" — ряды вдоль формы; "grid" — шестиугольная сетка
     cover_radius: float = 1.0      # каждая точка нависания — не дальше этого от опоры, мм
     sample: float = 0.2            # шаг выборки точек нависания, мм
-    pack_from: str = "center"       # "edge" — ряды от края внутрь, "center" — от середины к краю
+    pack_from: str = "center"       # "rim" — сначала ряд вдоль края, потом от середины к краю;
+                                    # "center" — от середины к краю; "edge" — ряды от края внутрь
+    rim_band: tuple = (0.12, 0.35)  # опора у края: центр в стольких мм от края нависания
+    edge_fill: bool = True          # после укладки добрать опоры там, где край нависания далеко от опор
+    edge_cover: float = 0.8         # край дальше этого от опоры — добрать, мм
+    edge_min_dist: float = 1.0      # добранная опора не ближе этого к соседним, мм
     # отверстия (каналы под винт и т.п.): ровный венчик опор по краю, как ставит техник
     hole_min_d: float = 0.5        # отверстия меньше — не трогаем, мм
     hole_max_d: float = 4.0        # больше — это уже проём каркаса, обычная расстановка, мм
@@ -45,9 +50,10 @@ class SupportRecipe:
     min_dist: float = 1.2          # опоры не ближе этого друг к другу, мм (CAMbridge Distance2PreStrand)
     # рёбра жёсткости (CAMbridge «Projections»): крест из двух наклонных стоек
     # между соседними трубками; размеры сняты с эталонных WZA
-    rib_height: float = 3.5        # высота креста, мм (ProjectionLayerHeight)
-    rib_gap: float = 2.5           # промежуток между крестами по высоте, мм (LayerDistance)
+    rib_height: float = 3.2        # высота креста от центра до центра трубок, мм (по эталонам CAMbridge 3,1–3,3)
+    rib_gap: float = 2.7           # промежуток между крестами, мм (шаг ярусов у CAMbridge ~5,9)
     rib_size: float = 0.15         # сечение стойки в слое, мм (Width)
+    rib_hide: float = 0.09         # у стенки трубки стойку не рисуем: там и так металл (у CAMbridge видна с ~0,38 мм от центра)
     rib_max_len: float = 2.5       # не соединять трубки дальше этого, мм
     rib_center_shift: float = 0.15 # центр стопки крестов — на середине нижней трубки + сдвиг, мм
     rib_top_margin: float = 0.5    # стойка кончается ниже вершины трубки на столько, мм
@@ -311,8 +317,9 @@ def layer_rings(sups: list[GenSupport], n_layers: int, t: float, r: SupportRecip
             d_along = f * L
             ra = sa.outer_d(z, r) / 2 if sa else 0.2
             rb_ = sb.outer_d(z, r) / 2 if sb else 0.2
-            if d_along < ra - 0.02 or L - d_along < rb_ - 0.02:
-                continue  # внутри трубки — стенка трубки и так есть
+            h = r.rib_hide
+            if d_along < ra + h or L - d_along < rb_ + h:
+                continue  # квадратик заходит на стенку трубки — там и так металл (как у CAMbridge)
             cx, cy = rb.x0 + ux * d_along, rb.y0 + uy * d_along
             out.setdefault(li, {}).setdefault(rb.part, []).append(_rib_square(cx, cy, ux, uy, r.rib_size))
     for s in sups:
@@ -430,6 +437,14 @@ def _pack(mesh, part, pts, zhit, cand, r: SupportRecipe) -> list[GenSupport]:
     ang = np.arctan2(P[:, 1] - P[:, 1].mean(), P[:, 0] - P[:, 0].mean())
     key = np.floor(edge / 0.2) if r.pack_from == "edge" else -np.floor(edge / 0.2)
     order = np.lexsort((ang, key))
+    if r.pack_from == "rim" and region is not None and not region.is_empty:
+        # сначала ряд вдоль края нависания (как добавляет техник), по ходу края; потом остальное от середины
+        from shapely import line_locate_point
+        band = (edge >= r.rim_band[0]) & (edge <= r.rim_band[1])
+        along = np.asarray(line_locate_point(region.boundary, sh_points(P)))
+        rim = np.where(band)[0]
+        rim = rim[np.lexsort((np.abs(edge[rim] - 0.25), along[rim]))]
+        order = np.concatenate([rim, order[~band[order]]])
     low = int(np.argmin(zhit[cand]))
     order = np.concatenate([[low], order[order != low]])
     out: list[GenSupport] = hole_supports(mesh, part, r)
@@ -458,6 +473,46 @@ def _pack(mesh, part, pts, zhit, cand, r: SupportRecipe) -> list[GenSupport]:
         if ok:
             out.append(GenSupport(part, float(x), float(y), float(zhit[cand[k]])))
             put(x, y)
+    if r.edge_fill and region is not None and not region.is_empty and out:
+        out = _edge_fill(out, part, region, P, zhit[cand], edge, r)
+    return out
+
+
+def _edge_fill(out, part, region, P, z, edge, r: SupportRecipe):
+    """Добрать опоры у края нависания там, где после укладки край далеко от опор.
+
+    Так делает техник: 7 из 9 опор, добавленных им 16.12, стоят в 0–0,3 мм от края.
+    Край проходим точками через 0,2 мм; где ближайшая опора дальше edge_cover,
+    ставим опору в полосе rim_band у края, если до соседей не меньше edge_min_dist."""
+    from scipy.spatial import cKDTree
+    pts = []
+    for line in getattr(region.boundary, "geoms", [region.boundary]):
+        n = max(2, int(line.length / 0.2))
+        pts += [line.interpolate(i / n, normalized=True).coords[0] for i in range(n)]
+    B = np.array(pts)
+    band = np.where((edge >= r.rim_band[0]) & (edge <= r.rim_band[1]))[0]
+    if not len(band) or not len(B):
+        return out
+    bt = cKDTree(P[band])
+    S = np.array([(g.x, g.y) for g in out])
+    for _ in range(3):                                   # пара проходов: новые опоры закрывают соседние участки
+        d = cKDTree(S).query(B)[0]
+        added = 0
+        for bi in np.argsort(-d):
+            if d[bi] <= r.edge_cover:
+                break
+            st = cKDTree(S)
+            if st.query(B[bi])[0] <= r.edge_cover:
+                continue
+            for j in bt.query_ball_point(B[bi], 0.5):
+                k = band[j]
+                if st.query(P[k])[0] >= r.edge_min_dist:
+                    out.append(GenSupport(part, float(P[k, 0]), float(P[k, 1]), float(z[k])))
+                    S = np.vstack([S, P[k]])
+                    added += 1
+                    break
+        if not added:
+            break
     return out
 
 
