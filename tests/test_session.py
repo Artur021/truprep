@@ -48,6 +48,19 @@ def test_session_roundtrip(tmp_path):
     s.move(1, p.place.dx + 15, p.place.dy)
     assert not s.check()
     assert s.tilt(1, "x", 5)["ok"] and q.tilt[0] == 5
+    # перенос опоры, отмена, переворот
+    p0 = s.parts[0]
+    g = p0.supports[1]
+    X, Y = p0.to_platform(g.x + 0.1, g.y)
+    r = s.move_support(0, 1, X, Y, ribs_now=False)
+    if r["ok"]:
+        assert p0.ribs_dirty and abs(p0.supports[1].x - (g.x + 0.1)) < 0.11
+        assert s.undo()["ok"] and abs(p0.supports[1].x - g.x) < 1e-9
+    assert s.probe(0, *p0.to_platform(p0.supports[0].x, p0.supports[0].y))["ok"] is False   # занято
+    r = s.orient(1, "x", 180)
+    assert r["ok"] and r["mesh_changed"] == [1] and abs(q.mesh.bounds[0, 2] - 8.0) < 1e-6
+    assert s.orient_reset(1)["ok"] and q.tilt == [0.0, 0.0]
+    assert "spots" in s.gaps(0)
     out = tmp_path / "out"
     s.build(str(out))
     time.sleep(0.2)
@@ -56,6 +69,6 @@ def test_session_roundtrip(tmp_path):
     assert len(w.layers) > 100
     log = json.loads((out / "edits.json").read_text(encoding="utf-8"))
     acts = [e["action"] for e in log["edits"]]
-    for a in ("remove_support", "add_support", "rotate", "move", "tilt"):
+    for a in ("remove_support", "add_support", "rotate", "move", "orient", "orient_reset"):
         assert a in acts
     assert (out / "Placement.xml").exists()

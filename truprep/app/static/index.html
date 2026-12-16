@@ -41,16 +41,22 @@
       <div class="btns">
         <button data-act="rot" data-v="-15" title="Повернуть против часовой (Shift+R)">⟲ 15°</button>
         <button data-act="rot" data-v="15" title="Повернуть по часовой (R)">⟳ 15°</button>
-        <button data-act="tilt" data-axis="x" data-v="-5" title="Наклон вокруг X">X −5°</button>
-        <button data-act="tilt" data-axis="x" data-v="5">X +5°</button>
-        <button data-act="tilt" data-axis="y" data-v="-5" title="Наклон вокруг Y">Y −5°</button>
-        <button data-act="tilt" data-axis="y" data-v="5">Y +5°</button>
+        <button data-act="flip" title="Перевернуть на 180° (опоры пересчитаются)">Перевернуть 180°</button>
+        <button data-act="reset" title="Вернуть автоматическую ориентацию">Как было</button>
       </div>
+      <div class="rot-num">
+        <span>Повернуть на</span><input id="rot-deg" type="number" value="5" step="1">
+        <span>° вокруг</span>
+        <button data-act="num" data-axis="x" class="ax-x">X</button>
+        <button data-act="num" data-axis="y" class="ax-y">Y</button>
+        <button data-act="num" data-axis="z" class="ax-z">Z</button>
+      </div>
+      <div id="stats" class="stats"></div>
       <div class="btns">
         <button data-act="regen">Опоры заново</button>
         <button data-act="remove" class="danger">Убрать деталь</button>
       </div>
-      <div class="hint">Двигать: тянуть мышью в режиме «Выбор» или стрелки (Shift — по 5 мм).</div>
+      <div class="hint">Двигать: тянуть мышью в режиме «Выбор» или стрелки (Shift — по 5 мм). Крутить: режим «Поворот».</div>
     </div>
     <button id="relayout">Разложить заново</button>
     <div id="problems"></div>
@@ -75,13 +81,20 @@
   <div id="toolbar">
     <div class="group" id="modes">
       <button data-mode="select" class="on" title="Выбор и перенос детали (V)">Выбор</button>
-      <button data-mode="add" title="Добавить опору щелчком по детали (A)">+ Опора</button>
-      <button data-mode="del" title="Убрать опору щелчком по ней (D)">− Опора</button>
+      <button data-mode="rotate" title="Поворот детали кольцами (T)">Поворот</button>
+      <button data-mode="supports" title="Правка опор по деталям (S)">Опоры</button>
+    </div>
+    <div class="group">
+      <button id="undo" title="Отменить (Ctrl+Z)">↶</button>
+      <button id="redo" title="Повторить (Ctrl+Y)">↷</button>
     </div>
     <div class="group">
       <label class="chk"><input type="checkbox" id="t-hl" checked> нависания</label>
       <label class="chk"><input type="checkbox" id="t-sup" checked> опоры</label>
       <label class="chk"><input type="checkbox" id="t-rib" checked> рёбра</label>
+    </div>
+    <div class="group">
+      <label class="chk" title="Перспектива («рыбий глаз»). Выключено — ортография, размеры как на чертеже"><input type="checkbox" id="t-persp"> перспектива</label>
     </div>
     <div class="group" id="views">
       <button data-view="iso">3D</button>
@@ -95,6 +108,22 @@
     <span><i style="background:#ec7d84"></i>нужна опора</span>
     <span><i style="background:#a3222b"></i>плоское снизу</span>
     <span><i style="background:#2f5fb3"></i>опоры</span>
+    <span class="sup-only"><i style="background:#f2c230"></i>пробел &gt; 1,4 мм</span>
+  </div>
+  <div id="supbar" hidden>
+    <button id="sb-prev" title="Предыдущая деталь (P)">←</button>
+    <div id="sb-info"></div>
+    <button id="sb-next" title="Следующая деталь (N)">→</button>
+    <button id="sb-done" class="primary-s" title="Выйти из правки опор (Esc)">Готово</button>
+  </div>
+  <div id="suphelp" hidden>
+    Навести на точку — подсветка · ЛКМ тянуть — перенести · ЛКМ + ПКМ или Delete — удалить ·
+    клик по пустому месту — новая опора · колесо — зум · средняя кнопка — вращать, Shift + средняя — двигать вид ·
+    Ctrl+Z — отменить
+  </div>
+  <div id="rothelp" hidden>
+    Щёлкните деталь, тяните цветное кольцо: красное — X, зелёное — Y, синее — Z. Шаг 5°, с Shift — 1°, с Ctrl — свободно.
+    Поворот вокруг X и Y пересчитывает опоры детали.
   </div>
   <div id="empty">Выберите STL слева и нажмите «Рассчитать платформу»</div>
   <div id="toast"></div>

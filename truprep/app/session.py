@@ -32,6 +32,7 @@ from ..supports_gen import (GenSupport, Rib, SupportRecipe, _point_ok, generate,
 from .. import __version__ as VERSION
 
 FLAT_DEG = 15.0          # «плоские» места: грань смотрит вниз почти горизонтально
+GAP_MM = 1.4             # «пробел»: нависание дальше этого от ближайшей опоры (у CAMbridge максимум ~1,36)
 
 
 @dataclass
@@ -46,8 +47,11 @@ class Part:
     ribs: list = field(default_factory=list)
     fp: tuple | None = None
     place: Placed | None = None
-    tilt: list = field(default_factory=lambda: [0.0, 0.0])   # наклон техником вокруг X, Y, °
+    tilt: list = field(default_factory=lambda: [0.0, 0.0])   # поворот техником вокруг X, Y от авто-ориентации, °
     auto_supports: list = field(default_factory=list)       # что поставила автоматика
+    auto_base: np.ndarray | None = None                     # авто-ориентация, для «Как было»
+    ribs_dirty: bool = False                                 # рёбра пересчитать (после правки опор)
+    demand: np.ndarray | None = None                         # точки нависания, видимые снизу (кэш)
 
     def to_platform(self, x, y):
         c, s = math.cos(self.place.angle), math.sin(self.place.angle)
@@ -82,6 +86,8 @@ class Session:
         self.log: list[dict] = []
         self.status = {"busy": False, "stage": "", "progress": 0.0, "message": "", "error": ""}
         self.last_output: str = ""
+        self.undo_stack: list = []
+        self.redo_stack: list = []
 
     # ------------------------------------------------------------ служебное
     def _set(self, **kw):
@@ -129,10 +135,12 @@ class Session:
             stl = trimesh.Trimesh(vertices=np.array(stl.vertices), faces=np.array(stl.faces), process=False)
             p = Part(i, files[i].stem, str(files[i]), stl, m, om, s, rb, fp)
             p.auto_supports = [(g.x, g.y) for g in s]
+            p.auto_base = m.copy()
             parts.append(p)
         with self.lock:
             self.parts = parts
             self.log = []
+            self.undo_stack, self.redo_stack = [], []
             self._edit("load", files=[str(f) for f in files])
         self._set(stage="Раскладка", progress=0.8, message="")
         self._layout()
@@ -175,6 +183,7 @@ class Session:
                 "parts": [self._part_json(p) for p in self.parts],
                 "failed": self.failed,
                 "edits": len([e for e in self.log if e["action"] not in ("load", "auto_layout")]),
+                "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
                 "problems": self.check(),
                 "output": self.last_output,
             }
@@ -186,6 +195,8 @@ class Session:
             "angle": math.degrees(p.place.angle) if p.place else 0.0,
             "dx": p.place.dx if p.place else 0.0, "dy": p.place.dy if p.place else 0.0,
             "tilt": p.tilt, "bounds": b.round(3).tolist(),
+            "edited": sorted(map(tuple, np.round(p.auto_supports, 4).tolist())) !=
+                      sorted((round(g.x, 4), round(g.y, 4)) for g in p.supports),
             "supports": [[round(g.x, 4), round(g.y, 4), round(g.z_top, 4)] for g in p.supports],
             "ribs": [[round(v, 4) for v in (r.x0, r.y0, r.z0, r.x1, r.y1, r.z1)] for r in p.ribs],
         }
@@ -215,33 +226,96 @@ class Session:
         ss = [GenSupport(p.id, g.x, g.y, g.z_top) for g in p.supports]
         p.supports = ss
         p.ribs = generate_ribs(ss, p.mesh, self.sup)
+        p.ribs_dirty = False
 
-    def add_support(self, pid, X, Y) -> dict:
+    def _supports_changed(self, p: Part, ribs_now: bool):
+        if ribs_now:
+            self._rebuild_ribs(p)
+        else:
+            p.ribs_dirty = True          # рёбра — при выходе из режима опор
+        self._refresh_fp(p)
+
+    def finish_supports(self, pid=None) -> dict:
+        """Пересчитать рёбра у деталей, где правили опоры."""
+        with self.lock:
+            for p in self.parts:
+                if p.ribs_dirty and (pid is None or p.id == int(pid)):
+                    self._rebuild_ribs(p)
+                    self._refresh_fp(p)
+            return {"ok": True}
+
+    # --- отмена
+    _STATE = ("base", "mesh", "supports", "ribs", "fp", "place", "tilt", "auto_supports", "ribs_dirty", "demand")
+
+    def _snap(self, p: Part) -> dict:
+        d = {k: getattr(p, k) for k in self._STATE}
+        d["supports"], d["ribs"], d["tilt"] = list(p.supports), list(p.ribs), list(p.tilt)
+        return {"pid": p.id, "state": d, "log": len(self.log)}
+
+    def _push_undo(self, p: Part):
+        self.undo_stack.append(self._snap(p))
+        del self.undo_stack[:-200]
+        self.redo_stack.clear()
+
+    def _restore(self, src: list, dst: list, label: str) -> dict:
+        with self.lock:
+            if not src:
+                return {"ok": False, "message": "Нечего " + ("отменять" if label == "undo" else "повторять")}
+            snap = src.pop()
+            p = self._part(snap["pid"])
+            dst.append(self._snap(p))
+            mesh_changed = p.mesh is not snap["state"]["mesh"]
+            for k, v in snap["state"].items():
+                setattr(p, k, v)
+            self._edit(label, p)
+            return {"ok": True, "part": self._part_json(p), "mesh_changed": [p.id] if mesh_changed else []}
+
+    def undo(self) -> dict:
+        return self._restore(self.undo_stack, self.redo_stack, "undo")
+
+    def redo(self) -> dict:
+        return self._restore(self.redo_stack, self.undo_stack, "redo")
+
+    # --- опоры
+    def _spot(self, p: Part, x: float, y: float, ignore: int | None = None, search: float = 0.3):
+        """Годная точка для опоры рядом с (x, y) в координатах детали: (x, y, z) или текст причины."""
+        cands = [(x, y)]
+        for rr in (0.1, 0.2, 0.3):
+            if rr > search + 1e-9:
+                break
+            cands += [(x + rr * math.cos(a), y + rr * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 12, endpoint=False)]
+        reason = "Сюда опору поставить нельзя: над точкой нет нависания или трубка заденет деталь"
+        for cx, cy in cands:
+            z = _point_ok(p.mesh, cx, cy, self.sup)
+            if z is None:
+                continue
+            near = min((math.hypot(g.x - cx, g.y - cy) for k, g in enumerate(p.supports) if k != ignore), default=9)
+            if near < self.sup.d_bottom + 0.05:
+                reason = f"Слишком близко к соседней опоре ({near:.2f} мм)"
+                continue
+            return cx, cy, z
+        return reason
+
+    def probe(self, pid, X, Y, ignore=None) -> dict:
+        """Можно ли поставить опору (для зелёного/красного под курсором). Точку не ищет рядом."""
         with self.lock:
             p = self._part(pid)
             x, y = p.to_local(float(X), float(Y))
-            z = _point_ok(p.mesh, x, y, self.sup)
-            if z is None:
-                # рядом, до 0,3 мм — техник целится мышкой
-                best = None
-                for rr in (0.1, 0.2, 0.3):
-                    for a in np.linspace(0, 2 * math.pi, 12, endpoint=False):
-                        zz = _point_ok(p.mesh, x + rr * math.cos(a), y + rr * math.sin(a), self.sup)
-                        if zz is not None:
-                            best = (x + rr * math.cos(a), y + rr * math.sin(a), zz)
-                            break
-                    if best:
-                        break
-                if best is None:
-                    return {"ok": False, "message": "Сюда опору поставить нельзя: над точкой нет нависания "
-                                                    "или трубка заденет деталь"}
-                x, y, z = best
-            near = min((math.hypot(g.x - x, g.y - y) for g in p.supports), default=9)
-            if near < self.sup.d_bottom + 0.05:
-                return {"ok": False, "message": f"Слишком близко к соседней опоре ({near:.2f} мм)"}
+            r = self._spot(p, x, y, None if ignore is None else int(ignore), search=0.0)
+            if isinstance(r, str):
+                return {"ok": False, "message": r}
+            return {"ok": True, "z": r[2]}
+
+    def add_support(self, pid, X, Y, ribs_now: bool = True) -> dict:
+        with self.lock:
+            p = self._part(pid)
+            r = self._spot(p, *p.to_local(float(X), float(Y)))
+            if isinstance(r, str):
+                return {"ok": False, "message": r}
+            self._push_undo(p)
+            x, y, z = r
             p.supports.append(GenSupport(p.id, x, y, z))
-            self._rebuild_ribs(p)
-            self._refresh_fp(p)
+            self._supports_changed(p, ribs_now)
             self._edit("add_support", p, x=round(x, 3), y=round(y, 3), z=round(z, 3),
                        auto_nearest=round(self._nearest_auto(p, x, y), 3))
             return {"ok": True, "part": self._part_json(p)}
@@ -249,60 +323,141 @@ class Session:
     def _nearest_auto(self, p, x, y):
         return min((math.hypot(ax - x, ay - y) for ax, ay in p.auto_supports), default=-1)
 
-    def remove_support(self, pid, idx) -> dict:
+    def remove_support(self, pid, idx, ribs_now: bool = True) -> dict:
         with self.lock:
             p = self._part(pid)
+            self._push_undo(p)
             g = p.supports.pop(int(idx))
-            self._rebuild_ribs(p)
-            self._refresh_fp(p)
+            self._supports_changed(p, ribs_now)
             self._edit("remove_support", p, x=round(g.x, 3), y=round(g.y, 3), z=round(g.z_top, 3),
                        was_auto=self._nearest_auto(p, g.x, g.y) < 1e-3)
             return {"ok": True, "part": self._part_json(p)}
 
+    def move_support(self, pid, idx, X, Y, ribs_now: bool = True) -> dict:
+        with self.lock:
+            p = self._part(pid)
+            idx = int(idx)
+            r = self._spot(p, *p.to_local(float(X), float(Y)), ignore=idx, search=0.1)
+            if isinstance(r, str):
+                return {"ok": False, "message": r}
+            self._push_undo(p)
+            old = p.supports[idx]
+            x, y, z = r
+            p.supports[idx] = GenSupport(p.id, x, y, z)
+            self._supports_changed(p, ribs_now)
+            self._edit("move_support", p, frm=[round(old.x, 3), round(old.y, 3), round(old.z_top, 3)],
+                       to=[round(x, 3), round(y, 3), round(z, 3)], dist=round(math.hypot(x - old.x, y - old.y), 3),
+                       was_auto=self._nearest_auto(p, old.x, old.y) < 1e-3)
+            return {"ok": True, "part": self._part_json(p)}
+
+    def gaps(self, pid) -> dict:
+        """Места нависания дальше cover_radius от опор (в координатах детали) и число пятен."""
+        from scipy import ndimage
+        from scipy.spatial import cKDTree
+        from ..supports_gen import _overhang_samples
+        with self.lock:
+            p = self._part(pid)
+            if p.demand is None:
+                pts, _ = _overhang_samples(p.mesh, self.sup)
+                if len(pts):
+                    o = np.column_stack([pts[:, :2], np.full(len(pts), -1.0)])
+                    d = np.tile([0.0, 0.0, 1.0], (len(pts), 1))
+                    locs, ridx, _ = p.mesh.ray.intersects_location(o, d, multiple_hits=False)
+                    vis = np.zeros(len(pts), bool)
+                    vis[ridx[np.abs(locs[:, 2] - pts[ridx, 2]) < 0.05]] = True
+                    pts = pts[vis & (pts[:, 2] >= self.sup.min_height)]
+                p.demand = pts
+            pts = p.demand
+            if not len(pts):
+                return {"ok": True, "points": [], "spots": 0}
+            if p.supports:
+                dist = cKDTree(np.array([(g.x, g.y) for g in p.supports])).query(pts[:, :2])[0]
+            else:
+                dist = np.full(len(pts), 99.0)
+            far = pts[dist > GAP_MM]
+            spots = 0
+            if len(far):
+                c = 0.3
+                ij = np.floor((far[:, :2] - far[:, :2].min(0)) / c).astype(int)
+                grid = np.zeros(ij.max(0) + 1, bool)
+                grid[ij[:, 0], ij[:, 1]] = True
+                lab, n = ndimage.label(grid, structure=np.ones((3, 3)))
+                sizes = ndimage.sum(grid, lab, range(1, n + 1))
+                spots = int((np.asarray(sizes) >= 2).sum())   # одиночные точки — шум
+            return {"ok": True, "points": np.round(far, 3).tolist(), "spots": spots}
+
+    # --- деталь целиком
     def move(self, pid, dx, dy) -> dict:
         with self.lock:
             p = self._part(pid)
+            self._push_undo(p)
             old = (p.place.dx, p.place.dy)
             p.place = Placed(p.id, p.place.angle, float(dx), float(dy))
             self.failed = [f for f in self.failed if f != p.name]
             self._edit("move", p, frm=[round(v, 3) for v in old], to=[round(float(dx), 3), round(float(dy), 3)])
             return {"ok": True, "part": self._part_json(p), "problems": self.check()}
 
-    def rotate(self, pid, deg) -> dict:
+    def rotate(self, pid, deg=None, absolute=None) -> dict:
+        """Поворот вокруг Z на платформе: на deg градусов или до absolute градусов. Опоры не меняются."""
         with self.lock:
             p = self._part(pid)
-            p.place = Placed(p.id, p.place.angle + math.radians(float(deg)), p.place.dx, p.place.dy)
-            self._edit("rotate", p, deg=float(deg))
+            self._push_undo(p)
+            a = math.radians(float(absolute)) if absolute is not None else p.place.angle + math.radians(float(deg))
+            old = math.degrees(p.place.angle)
+            p.place = Placed(p.id, a, p.place.dx, p.place.dy)
+            self._edit("rotate", p, frm=round(old, 2), to=round(math.degrees(a), 2))
             return {"ok": True, "part": self._part_json(p), "problems": self.check()}
 
-    def tilt(self, pid, axis, deg) -> dict:
-        """Наклонить деталь (вокруг X или Y её центра) и пересчитать её опоры."""
+    def _apply_base(self, p: Part, m: np.ndarray, action: str, **log):
+        """Новая ориентация детали: центр в начале координат, низ на 8 мм, опоры заново."""
+        v = trimesh.transform_points(p.stl.vertices, m)
+        lo, hi = v.min(0), v.max(0)
+        sh = np.eye(4)
+        sh[:3, 3] = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, self.lay.lift - lo[2]]
+        p.base = sh @ m
+        p.mesh = trimesh.Trimesh(vertices=trimesh.transform_points(p.stl.vertices, p.base),
+                                 faces=np.array(p.stl.faces), process=False)
+        p.supports = generate(p.mesh, p.id, self.sup)
+        p.ribs = generate_ribs(p.supports, p.mesh, self.sup)
+        p.ribs_dirty = False
+        p.auto_supports = [(g.x, g.y) for g in p.supports]
+        p.demand = None
+        self._refresh_fp(p)
+        self._edit(action, p, **log)
+        return {"ok": True, "part": self._part_json(p), "problems": self.check(), "mesh_changed": [p.id]}
+
+    def orient(self, pid, axis: str, deg: float) -> dict:
+        """Повернуть деталь вокруг её центра на deg° вокруг оси X или Y (в координатах детали)
+        и пересчитать опоры. Вокруг Z — это rotate(): опоры не меняются."""
         with self.lock:
             p = self._part(pid)
-            ax = [1, 0, 0] if axis == "x" else [0, 1, 0]
+            self._push_undo(p)
             c = p.mesh.bounds.mean(0)
+            ax = {"x": [1, 0, 0], "y": [0, 1, 0]}[axis]
             R = trimesh.transformations.rotation_matrix(math.radians(float(deg)), ax, c)
-            m = R @ p.base
-            v = trimesh.transform_points(p.stl.vertices, m)
-            lo, hi = v.min(0), v.max(0)
-            sh = np.eye(4)
-            sh[:3, 3] = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, self.lay.lift - lo[2]]
-            p.base = sh @ m
-            p.mesh = p.stl.copy()
-            p.mesh.apply_transform(p.base)
-            p.tilt[0 if axis == "x" else 1] += float(deg)
-            p.supports = generate(p.mesh, p.id, self.sup)
-            p.ribs = generate_ribs(p.supports, p.mesh, self.sup)
-            p.auto_supports = [(g.x, g.y) for g in p.supports]
-            self._refresh_fp(p)
-            self._edit("tilt", p, axis=axis, deg=float(deg), total=p.tilt)
-            return {"ok": True, "part": self._part_json(p), "problems": self.check()}
+            i = 0 if axis == "x" else 1
+            p.tilt = list(p.tilt)
+            p.tilt[i] = round((p.tilt[i] + float(deg)) % 360, 3)
+            return self._apply_base(p, R @ p.base, "orient", axis=axis, deg=float(deg))
+
+    def orient_reset(self, pid) -> dict:
+        """«Как было»: автоматическая ориентация."""
+        with self.lock:
+            p = self._part(pid)
+            self._push_undo(p)
+            p.tilt = [0.0, 0.0]
+            return self._apply_base(p, p.auto_base.copy(), "orient_reset")
+
+    def tilt(self, pid, axis, deg) -> dict:      # совместимость со старой кнопкой
+        return self.orient(pid, axis, deg)
 
     def regenerate(self, pid) -> dict:
         with self.lock:
             p = self._part(pid)
+            self._push_undo(p)
             p.supports = generate(p.mesh, p.id, self.sup)
             p.ribs = generate_ribs(p.supports, p.mesh, self.sup)
+            p.ribs_dirty = False
             p.auto_supports = [(g.x, g.y) for g in p.supports]
             self._refresh_fp(p)
             self._edit("regenerate_supports", p)
@@ -318,6 +473,7 @@ class Session:
                 q.ribs = [Rib(k, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1) for r in q.ribs]
                 if q.place:
                     q.place = Placed(k, q.place.angle, q.place.dx, q.place.dy)
+            self.undo_stack, self.redo_stack = [], []    # номера деталей сдвинулись
             self._edit("remove_part", p)
             return {"ok": True}
 
@@ -374,6 +530,7 @@ class Session:
 
     def _build(self, out_dir: Path):
         t0 = time.time()
+        self.finish_supports()
         with self.lock:
             probs = self.check()
             parts = [p for p in self.parts if p.place]

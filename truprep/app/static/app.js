@@ -3,7 +3,7 @@ import { OrbitControls } from './vendor/OrbitControls.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
-// ------------------------------------------------------------------ API
+// ================================================================== API
 const api = {
   async get(p) { const r = await fetch(p); return r.json(); },
   async post(p, b) {
@@ -13,32 +13,91 @@ const api = {
 };
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
-
 function toast(text, ms = 2600) {
   const t = $('#toast'); t.textContent = text; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
+const OVER_NZ = -Math.cos(65 * Math.PI / 180);   // нависание: грань смотрит вниз круче 65°
+const FLAT_NZ = -Math.cos(15 * Math.PI / 180);   // «плоское снизу»
 
-// ------------------------------------------------------------------ 3D
+// ================================================================== сцена, камеры
 const view = $('#view');
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setClearColor(0xeef0f3);
 view.prepend(renderer.domElement);
+const canvas = renderer.domElement;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(35, 1, 0.5, 2000);
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true; controls.dampingFactor = 0.15;
-controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-camera.add(sun); sun.position.set(30, 60, 40); scene.add(camera);
+sun.position.set(30, 60, 40);
 
-const COL = { part: new THREE.Color(0xc3c8cf), over: new THREE.Color(0xec7d84), flat: new THREE.Color(0xa3222b) };
-const supMat = new THREE.MeshStandardMaterial({ color: 0x2f5fb3, roughness: .6 });
-const supMatSel = new THREE.MeshStandardMaterial({ color: 0x3f7ae0, roughness: .6, emissive: 0x0b2a66, emissiveIntensity: .4 });
-const ribMat = new THREE.LineBasicMaterial({ color: 0x6d93d6 });
+const ORTHO_H = 50;                                   // половина высоты кадра при zoom = 1, мм
+const persp = new THREE.PerspectiveCamera(35, 1, 0.5, 3000);
+const ortho = new THREE.OrthographicCamera(-ORTHO_H, ORTHO_H, ORTHO_H, -ORTHO_H, -3000, 3000);
+let camera = ortho;
+camera.add(sun); scene.add(persp); scene.add(ortho);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.15; controls.zoomToCursor = true;
 
+function setControlsFor(mode) {
+  controls.mouseButtons = mode === 'supports'
+    ? { LEFT: null, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: null }      // ЛКМ и ПКМ заняты правкой опор
+    : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+}
+setControlsFor('select');
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight, a = w / h;
+  renderer.setSize(w, h);
+  persp.aspect = a; persp.updateProjectionMatrix();
+  ortho.left = -ORTHO_H * a; ortho.right = ORTHO_H * a; ortho.top = ORTHO_H; ortho.bottom = -ORTHO_H; ortho.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+function visibleHeight() {        // сколько мм по высоте видно в кадре у цели
+  if (camera === ortho) return 2 * ORTHO_H / ortho.zoom;
+  return 2 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+}
+function useCamera(next) {
+  if (next === camera) return;
+  const h = visibleHeight();
+  const dir = new THREE.Vector3().subVectors(camera.position, controls.target).normalize();
+  next.up.copy(camera.up);
+  if (next === ortho) {
+    next.position.copy(controls.target).addScaledVector(dir, 400);
+    next.zoom = 2 * ORTHO_H / h;
+  } else {
+    const d = h / (2 * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2)));
+    next.position.copy(controls.target).addScaledVector(dir, d);
+  }
+  next.updateProjectionMatrix();
+  camera.remove(sun); next.add(sun);
+  camera = next; controls.object = next; controls.update();
+}
+$('#t-persp').onchange = (e) => useCamera(e.target.checked ? persp : ortho);
+
+// направление взгляда и размер кадра
+function frame(center, size, dirArr) {
+  const dir = new THREE.Vector3(...dirArr).normalize();
+  controls.target.copy(center);
+  const a = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+  const h = Math.max(size.y || size, (size.x || size) / a) * 1.15;
+  if (camera === ortho) {
+    camera.position.copy(center).addScaledVector(dir, 400);
+    camera.zoom = 2 * ORTHO_H / h; camera.updateProjectionMatrix();
+  } else {
+    camera.position.copy(center).addScaledVector(dir, h / (2 * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2))));
+  }
+  controls.update();
+}
+const VIEWS = { iso: [0, -1, 0.8], top: [0, -0.0001, 1], bottom: [0, -0.0001, -1], front: [0, -1, 0.06] };
+function setView(v) {
+  frame(new THREE.Vector3(0, 0, 10), 112, VIEWS[v]);
+  if (plateGroup) plateGroup.visible = v !== 'bottom';
+}
+
+// ================================================================== платформа
 let plateGroup = null;
 function buildPlate(plate) {
   if (plateGroup) scene.remove(plateGroup);
@@ -48,30 +107,18 @@ function buildPlate(plate) {
     new THREE.MeshStandardMaterial({ color: 0xb9bec6, roughness: .9, transparent: true, opacity: .55, depthWrite: false, side: THREE.DoubleSide }));
   disk.renderOrder = -1;
   plateGroup.add(disk);
-  const ring = (r, c) => {
-    const pts = []; for (let i = 0; i <= 256; i++) { const a = i / 256 * Math.PI * 2; pts.push(new THREE.Vector3(r * Math.cos(a), r * Math.sin(a), 0.01)); }
-    return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: c }));
-  };
-  plateGroup.add(ring(R - plate.margin, 0x6b7482));
+  const pts = []; for (let i = 0; i <= 256; i++) { const a = i / 256 * Math.PI * 2; pts.push(new THREE.Vector3((R - plate.margin) * Math.cos(a), (R - plate.margin) * Math.sin(a), 0.01)); }
+  plateGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x6b7482 })));
   const ax = new THREE.AxesHelper(6); ax.position.set(-R + 2, -R + 2, 0.02); plateGroup.add(ax);
   scene.add(plateGroup);
 }
 
-function resize() {
-  const w = view.clientWidth, h = view.clientHeight;
-  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
-}
-window.addEventListener('resize', resize);
-
-function setView(v) {
-  const t = new THREE.Vector3(0, 0, 10);
-  const pos = { iso: [0, -135, 105], top: [0, -0.01, 230], bottom: [0, -0.01, -230], front: [0, -230, 12] }[v];
-  camera.position.set(...pos); controls.target.copy(t); controls.update();
-  if (plateGroup) plateGroup.visible = v !== 'bottom';
-}
-
-// ------------------------------------------------------------------ состояние
-const S = { scene: null, parts: new Map(), sel: null, mode: 'select', hl: true, showSup: true, showRib: true, tube: null };
+// ================================================================== детали
+const COL = { part: new THREE.Color(0xc3c8cf), over: new THREE.Color(0xec7d84), flat: new THREE.Color(0xa3222b) };
+const supMat = new THREE.MeshStandardMaterial({ color: 0x2f5fb3, roughness: .6 });
+const supMatSel = new THREE.MeshStandardMaterial({ color: 0x3f7ae0, roughness: .6, emissive: 0x0b2a66, emissiveIntensity: .4 });
+const ribMat = new THREE.LineBasicMaterial({ color: 0x6d93d6 });
+const S = { scene: null, parts: new Map(), sel: null, mode: 'select', hl: true, showSup: true, showRib: true, reviewed: new Set() };
 
 function supportGeometry(t) {
   const g = new THREE.CylinderGeometry(t.d_top / 2, t.d_bottom / 2, 1, 10, 1, false);
@@ -79,35 +126,58 @@ function supportGeometry(t) {
   return g;
 }
 
+// цвет граней по повороту R (Matrix3 или null), заодно цифры для панели
+function classify(mesh, R) {
+  const u = mesh.geometry.userData;
+  const n = u.n, fn = u.fn, area = u.area, pos = u.pos;
+  const e = R ? R.elements : null;          // по столбцам: z' = e[2]*x + e[5]*y + e[8]*z
+  const r0 = e ? e[2] : 0, r1 = e ? e[5] : 0, r2 = e ? e[8] : 1;
+  let over = 0, flat = 0;
+  const col = mesh.geometry.attributes.color.array;
+  for (let f = 0; f < n; f++) {
+    const nz = r0 * fn[f * 3] + r1 * fn[f * 3 + 1] + r2 * fn[f * 3 + 2];
+    let c = COL.part;
+    if (nz < OVER_NZ) { over += area[f]; c = COL.over; if (nz < FLAT_NZ) { flat += area[f]; c = COL.flat; } }
+    if (!S.hl) c = COL.part;
+    for (let k = 0; k < 3; k++) { const o = f * 9 + k * 3; col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b; }
+  }
+  mesh.geometry.attributes.color.needsUpdate = true;
+  // габариты после поворота (вокруг центра)
+  const c = u.center;
+  let zmin = 1e9, zmax = -1e9, xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+  const a = e || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i] - c.x, y = pos[i + 1] - c.y, z = pos[i + 2] - c.z;
+    const X = a[0] * x + a[3] * y + a[6] * z, Y = a[1] * x + a[4] * y + a[7] * z, Z = a[2] * x + a[5] * y + a[8] * z;
+    if (Z < zmin) zmin = Z; if (Z > zmax) zmax = Z; if (X < xmin) xmin = X; if (X > xmax) xmax = X; if (Y < ymin) ymin = Y; if (Y > ymax) ymax = Y;
+  }
+  return { over, flat, height: zmax - zmin, w: xmax - xmin, d: ymax - ymin };
+}
+
 function makePartMesh(buf) {
   const n = new Uint32Array(buf, 0, 1)[0];
   const pos = new Float32Array(buf, 4, n * 9);
-  const cls = new Uint8Array(buf, 4 + n * 36, n);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 9), 3));
   g.computeVertexNormals();
-  const hl = new Float32Array(n * 9), plain = new Float32Array(n * 9);
+  const fn = new Float32Array(n * 3), area = new Float32Array(n);
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
   for (let f = 0; f < n; f++) {
-    const c = cls[f] === 2 ? COL.flat : cls[f] === 1 ? COL.over : COL.part;
-    for (let k = 0; k < 3; k++) {
-      const o = f * 9 + k * 3;
-      hl[o] = c.r; hl[o + 1] = c.g; hl[o + 2] = c.b;
-      plain[o] = COL.part.r; plain[o + 1] = COL.part.g; plain[o + 2] = COL.part.b;
-    }
+    A.fromArray(pos, f * 9); B.fromArray(pos, f * 9 + 3); C.fromArray(pos, f * 9 + 6);
+    B.sub(A); C.sub(A); B.cross(C);
+    const l = B.length(); area[f] = l / 2;
+    if (l > 0) B.divideScalar(l);
+    fn[f * 3] = B.x; fn[f * 3 + 1] = B.y; fn[f * 3 + 2] = B.z;
   }
-  g.setAttribute('color', new THREE.BufferAttribute(S.hl ? hl.slice() : plain.slice(), 3));
-  g.userData = { hl, plain };
+  g.computeBoundingBox();
+  const center = g.boundingBox.getCenter(new THREE.Vector3());
+  g.userData = { n, fn, area, pos, center };
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .55, metalness: .15, side: THREE.DoubleSide }));
+  m.userData.stats = classify(m, null);
   return m;
 }
-
-function applyHighlight() {
-  for (const p of S.parts.values()) {
-    const g = p.mesh.geometry;
-    g.attributes.color.array.set(S.hl ? g.userData.hl : g.userData.plain);
-    g.attributes.color.needsUpdate = true;
-  }
-}
+function applyHighlight() { for (const p of S.parts.values()) p.mesh.userData.stats = classify(p.mesh, null); }
 
 function setSupports(p, data) {
   p.data = data;
@@ -121,19 +191,35 @@ function setSupports(p, data) {
   p.sup.instanceMatrix.needsUpdate = true;
   p.sup.computeBoundingSphere();
   p.sup.userData = { part: p.id };
-  p.sup.visible = S.showSup;
   p.group.add(p.sup);
   const v = new Float32Array(data.ribs.length * 6);
   data.ribs.forEach((r, i) => v.set(r, i * 6));
   const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(v, 3));
-  p.rib = new THREE.LineSegments(lg, ribMat); p.rib.visible = S.showRib && S.showSup;
+  p.rib = new THREE.LineSegments(lg, ribMat);
   p.group.add(p.rib);
+  updateSupportVisibility(p);
   placeGroup(p);
 }
-
+function updateSupportVisibility(p) {
+  const inSup = S.mode === 'supports';
+  if (p.sup) p.sup.visible = S.showSup && !inSup;
+  if (p.rib) p.rib.visible = S.showSup && S.showRib && !inSup;
+}
 function placeGroup(p) {
   p.group.position.set(p.data.dx, p.data.dy, 0);
   p.group.rotation.set(0, 0, p.data.angle * Math.PI / 180);
+}
+
+async function fetchMesh(id) {
+  const buf = await (await fetch(`/api/mesh/${id}`)).arrayBuffer();
+  const mesh = makePartMesh(buf); mesh.userData.part = id;
+  return mesh;
+}
+async function replaceMesh(p) {
+  const mesh = await fetchMesh(p.id);
+  p.group.remove(p.mesh); p.mesh.geometry.dispose();
+  p.mesh = mesh; p.group.add(mesh);
+  if (S.sel === p.id) select(p.id);
 }
 
 async function loadScene(withMeshes) {
@@ -141,17 +227,14 @@ async function loadScene(withMeshes) {
   S.scene = sc;
   $('#ver').textContent = sc.version;
   if (!sc.parts.length) { renderSide(); return; }
-  if (!S.supGeo || withMeshes) {
-    S.tube = sc.tube; S.supGeo = supportGeometry(sc.tube);
-    buildPlate(sc.plate);
-  }
+  if (!S.supGeo || withMeshes) { S.supGeo = supportGeometry(sc.tube); buildPlate(sc.plate); }
   if (withMeshes) {
+    if (S.mode !== 'select') setMode('select');
     for (const p of S.parts.values()) scene.remove(p.group);
-    S.parts.clear(); S.sel = null;
+    S.parts.clear(); S.sel = null; S.reviewed.clear();
     await Promise.all(sc.parts.map(async (d) => {
-      const buf = await (await fetch(`/api/mesh/${d.id}`)).arrayBuffer();
       const group = new THREE.Group();
-      const mesh = makePartMesh(buf); mesh.userData = { part: d.id };
+      const mesh = await fetchMesh(d.id);
       group.add(mesh); scene.add(group);
       const p = { id: d.id, group, mesh, data: d };
       S.parts.set(d.id, p);
@@ -164,7 +247,22 @@ async function loadScene(withMeshes) {
   renderSide();
 }
 
-// ------------------------------------------------------------------ панель
+// ответ сервера на правку: обновить деталь, при смене ориентации — перекачать сетку
+async function applyResult(r, opts = {}) {
+  if (!r.ok) { toast(r.message || 'Не получилось'); return false; }
+  for (const id of r.mesh_changed || []) { const p = S.parts.get(id); if (p) await replaceMesh(p); }
+  if (opts.full === false && r.part) {
+    const p = S.parts.get(r.part.id); if (p) setSupports(p, r.part);
+    const i = S.scene.parts.findIndex((d) => d.id === r.part.id); if (i >= 0) S.scene.parts[i] = r.part;
+    if (r.problems) S.scene.problems = r.problems;
+    renderSide();
+  } else {
+    await loadScene(false);
+  }
+  return true;
+}
+
+// ================================================================== панель
 function renderSide() {
   const sc = S.scene; if (!sc) return;
   const has = sc.parts.length > 0;
@@ -174,9 +272,9 @@ function renderSide() {
   for (const d of sc.parts) {
     const li = document.createElement('li');
     li.className = (S.sel === d.id ? 'on ' : '') + (bad.has(d.id) ? 'bad' : '');
-    li.innerHTML = `<span class="nm"></span><span class="cnt">${d.supports.length} опор</span>`;
+    li.innerHTML = `<span class="nm"></span><span class="cnt">${d.supports.length} опор${S.reviewed.has(d.id) ? '<span class="ok" title="Опоры просмотрены">✓</span>' : ''}</span>`;
     li.querySelector('.nm').textContent = d.name;
-    li.onclick = () => select(d.id);
+    li.onclick = () => (S.mode === 'supports' ? SE.show(SE.order.indexOf(d.id)) : select(d.id));
     $('#parts').append(li);
   }
   $('#problems').innerHTML = '';
@@ -185,11 +283,17 @@ function renderSide() {
   const sel = sc.parts.find((d) => d.id === S.sel);
   $('#sel').hidden = !sel;
   if (sel) {
-    const t = sel.tilt[0] || sel.tilt[1] ? `, наклон X ${sel.tilt[0]}° Y ${sel.tilt[1]}°` : '';
+    const t = sel.tilt[0] || sel.tilt[1] ? ` · повёрнута X ${+sel.tilt[0].toFixed(1)}° Y ${+sel.tilt[1].toFixed(1)}°` : '';
     $('#sel-name').textContent = `${sel.name} · ${sel.angle.toFixed(0)}°${t}`;
+    showStats(S.parts.get(sel.id)?.mesh.userData.stats);
   }
   $('#edits').textContent = sc.edits ? `Правок техника: ${sc.edits} (сохранятся в edits.json)` : '';
+  $('#undo').disabled = !sc.can_undo; $('#redo').disabled = !sc.can_redo;
   if (sc.output) $('#openout').hidden = false;
+}
+function showStats(st, live) {
+  if (!st) { $('#stats').innerHTML = ''; return; }
+  $('#stats').innerHTML = `${live ? 'При повороте: ' : ''}под опоры <b>${st.over.toFixed(0)} мм²</b> (плоско ${st.flat.toFixed(0)}) · высота <b>${st.height.toFixed(1)} мм</b> · место ${st.w.toFixed(1)} × ${st.d.toFixed(1)} мм`;
 }
 
 function select(id) {
@@ -200,15 +304,11 @@ function select(id) {
     p.mesh.material.emissiveIntensity = on ? .22 : 0;
     if (p.sup) p.sup.material = on ? supMatSel : supMat;
   }
+  if (S.mode === 'rotate') RG.attach(id);
   renderSide();
 }
 
-async function afterEdit(r) {
-  if (!r.ok) { toast(r.message || 'Не получилось'); return; }
-  await loadScene(false);
-}
-
-// ------------------------------------------------------------------ файлы
+// ================================================================== файлы
 const F = { path: '', files: [], picked: new Set() };
 async function browse(path) {
   const r = await api.get('/api/browse?path=' + encodeURIComponent(path || ''));
@@ -253,7 +353,7 @@ $('#calc').onclick = async () => {
   S.pendingMeshes = true; poll();
 };
 
-// ------------------------------------------------------------------ статус
+// ================================================================== статус
 async function poll() {
   const s = await api.get('/api/status');
   $('#stage').textContent = s.stage || '';
@@ -266,107 +366,488 @@ async function poll() {
   else if (S.pendingScene) { S.pendingScene = false; await loadScene(false); }
 }
 
-// ------------------------------------------------------------------ кнопки детали
+// ================================================================== кнопки детали
 $('#sel').addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b || S.sel === null) return;
   const act = b.dataset.act, id = S.sel;
-  if (act === 'rot') afterEdit(await api.post('/api/rotate', { part: id, deg: +b.dataset.v }));
-  if (act === 'tilt') { toast('Наклон: опоры детали считаются заново…'); afterEdit(await api.post('/api/tilt', { part: id, axis: b.dataset.axis, deg: +b.dataset.v })); }
-  if (act === 'regen') afterEdit(await api.post('/api/regenerate', { part: id }));
+  if (act === 'rot') applyResult(await api.post('/api/rotate', { part: id, deg: +b.dataset.v }));
+  if (act === 'flip') { if (await confirmReset(id)) { toast('Переворачиваю, опоры считаются заново…'); await applyResult(await api.post('/api/orient', { part: id, axis: 'x', deg: 180 })); afterOrient(id); } }
+  if (act === 'reset') { if (await confirmReset(id)) { await applyResult(await api.post('/api/orient_reset', { part: id })); afterOrient(id); } }
+  if (act === 'num') {
+    const deg = +$('#rot-deg').value; if (!deg) return;
+    if (b.dataset.axis === 'z') applyResult(await api.post('/api/rotate', { part: id, deg }));
+    else if (await confirmReset(id)) { toast('Поворачиваю, опоры считаются заново…'); await applyResult(await api.post('/api/orient', { part: id, axis: b.dataset.axis, deg })); afterOrient(id); }
+  }
+  if (act === 'regen') applyResult(await api.post('/api/regenerate', { part: id }));
   if (act === 'remove') {
     if (!confirm('Убрать деталь с платформы? Вернуть можно только новым расчётом.')) return;
     const r = await api.post('/api/remove_part', { part: id });
     if (r.ok) { S.sel = null; await loadScene(true); }
   }
 });
+function afterOrient(id) { if (S.mode === 'rotate') RG.attach(id); }
+async function confirmReset(id) {
+  const d = S.scene.parts.find((q) => q.id === id);
+  return !d || !d.edited || confirm('У этой детали есть ручные правки опор. После поворота опоры будут расставлены заново, правки пропадут (Ctrl+Z вернёт). Продолжить?');
+}
 $('#relayout').onclick = async () => { const r = await api.post('/api/autolayout'); if (!r.ok) return toast(r.message); S.pendingScene = true; poll(); };
 $('#build').onclick = async () => { const r = await api.post('/api/build', { out: $('#out').value }); if (!r.ok) return toast(r.message); poll(); };
 $('#openout').onclick = () => api.post('/api/open_folder', {});
+$('#undo').onclick = () => undoRedo('undo');
+$('#redo').onclick = () => undoRedo('redo');
+async function undoRedo(what) {
+  const r = await api.post('/api/' + what);
+  if (!r.ok) return toast(r.message);
+  await applyResult(r);
+  if (S.mode === 'supports') SE.redraw();
+  if (S.mode === 'rotate' && S.sel !== null) RG.attach(S.sel);
+}
 
-// ------------------------------------------------------------------ панель инструментов
+// ================================================================== режимы
 function setMode(m) {
+  if (S.mode === m) return;
+  const prev = S.mode;
+  if (prev === 'supports') SE.exit();
+  if (prev === 'rotate') RG.detach();
   S.mode = m;
+  document.body.classList.toggle('mode-supports', m === 'supports');
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
-  renderer.domElement.style.cursor = m === 'select' ? 'default' : 'crosshair';
+  setControlsFor(m);
+  $('#rothelp').hidden = m !== 'rotate';
+  canvas.style.cursor = 'default';
+  if (m === 'supports') SE.enter();
+  if (m === 'rotate' && S.sel !== null) RG.attach(S.sel);
+  for (const p of S.parts.values()) updateSupportVisibility(p);
 }
 $$('#modes button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
-$$('#views button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+$$('#views button').forEach((b) => (b.onclick = () => { if (S.mode === 'supports') SE.viewPart(b.dataset.view); else setView(b.dataset.view); }));
 $('#t-hl').onchange = (e) => { S.hl = e.target.checked; applyHighlight(); };
-$('#t-sup').onchange = (e) => { S.showSup = e.target.checked; for (const p of S.parts.values()) { p.sup.visible = S.showSup; p.rib.visible = S.showSup && S.showRib; } };
-$('#t-rib').onchange = (e) => { S.showRib = e.target.checked; for (const p of S.parts.values()) p.rib.visible = S.showSup && S.showRib; };
+$('#t-sup').onchange = (e) => { S.showSup = e.target.checked; for (const p of S.parts.values()) updateSupportVisibility(p); };
+$('#t-rib').onchange = (e) => { S.showRib = e.target.checked; for (const p of S.parts.values()) updateSupportVisibility(p); };
 
-// ------------------------------------------------------------------ мышь
+// ================================================================== мышь: общее
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-function pick(ev, objs) {
-  const r = renderer.domElement.getBoundingClientRect();
+function setRay(ev) {
+  const r = canvas.getBoundingClientRect();
   ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera);
-  return ray.intersectObjects(objs, false)[0];
 }
-const partMeshes = () => [...S.parts.values()].map((p) => p.mesh);
-const supMeshes = () => [...S.parts.values()].filter((p) => p.sup.visible).map((p) => p.sup);
-
-let down = null, drag = null;
-renderer.domElement.addEventListener('pointerdown', (ev) => {
-  if (ev.button !== 0) return;
-  down = { x: ev.clientX, y: ev.clientY };
-  if (S.mode !== 'select') return;
-  const h = pick(ev, partMeshes());
-  if (!h) return;
-  const id = h.object.userData.part; select(id);
-  const p = S.parts.get(id);
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z);
-  drag = { p, plane, off: new THREE.Vector3().subVectors(p.group.position, h.point), moved: false };
-  controls.enabled = false;
-  renderer.domElement.setPointerCapture(ev.pointerId);
-});
-renderer.domElement.addEventListener('pointermove', (ev) => {
-  if (!drag) return;
-  const r = renderer.domElement.getBoundingClientRect();
-  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
-  ray.setFromCamera(ndc, camera);
+function pick(ev, objs) { setRay(ev); return ray.intersectObjects(objs, false)[0]; }
+function planePoint(ev, z) {
+  setRay(ev);
   const pt = new THREE.Vector3();
-  if (ray.ray.intersectPlane(drag.plane, pt)) {
+  return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), pt) ? pt : null;
+}
+const partMeshes = () => [...S.parts.values()].filter((p) => p.group.visible).map((p) => p.mesh);
+function toScreen(v) {
+  const r = canvas.getBoundingClientRect();
+  const q = v.clone().project(camera);
+  return [r.left + (q.x + 1) / 2 * r.width, r.top + (1 - q.y) / 2 * r.height];
+}
+
+// ================================================================== режим «Выбор»
+let down = null, drag = null;
+const SEL = {
+  down(ev) {
+    const h = pick(ev, partMeshes()); if (!h) return;
+    const id = h.object.userData.part; select(id);
+    const p = S.parts.get(id);
+    drag = { p, z: h.point.z, off: new THREE.Vector3().subVectors(p.group.position, h.point), moved: false };
+    controls.enabled = false;
+  },
+  move(ev) {
+    if (!drag) return;
+    const pt = planePoint(ev, drag.z); if (!pt) return;
     drag.p.group.position.set(pt.x + drag.off.x, pt.y + drag.off.y, 0);
     drag.moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 3;
-  }
-});
-renderer.domElement.addEventListener('pointerup', async (ev) => {
-  controls.enabled = true;
-  if (drag) {
+  },
+  async up() {
+    if (!drag) return;
     const { p, moved } = drag; drag = null;
-    if (moved) afterEdit(await api.post('/api/move', { part: p.id, dx: p.group.position.x, dy: p.group.position.y }));
+    if (moved) applyResult(await api.post('/api/move', { part: p.id, dx: p.group.position.x, dy: p.group.position.y }), { full: false });
     else placeGroup(p);
-    return;
-  }
-  if (!down || Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 4) return;   // это был поворот камеры
-  if (S.mode === 'add') {
-    const h = pick(ev, partMeshes());
-    if (!h) return;
-    afterEdit(await api.post('/api/add_support', { part: h.object.userData.part, x: h.point.x, y: h.point.y }));
-  } else if (S.mode === 'del') {
-    const h = pick(ev, supMeshes());
-    if (!h) return toast('Щёлкните по опоре');
-    afterEdit(await api.post('/api/remove_support', { part: h.object.userData.part, index: h.instanceId }));
-  }
+  },
+};
+
+// ================================================================== режим «Опоры» (SE)
+function dotMaterial(size, ring = false) {
+  return new THREE.ShaderMaterial({
+    uniforms: { size: { value: size * renderer.getPixelRatio() }, ring: { value: ring ? 1 : 0 } },
+    vertexShader: `attribute vec3 pcolor; varying vec3 vC; uniform float size;
+      void main(){ vC = pcolor; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = size; }`,
+    fragmentShader: `varying vec3 vC; uniform float ring;
+      void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d); if (r > 0.5) discard;
+        if (ring > 0.5) { if (r < 0.32) discard; gl_FragColor = vec4(vC, 1.0); return; }
+        gl_FragColor = vec4(r > 0.36 ? vC * 0.55 : vC, 1.0); }`,
+    depthTest: false, transparent: true,
+  });
+}
+function dots(points, color, size, ring = false) {
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(points.length * 3), col = new Float32Array(points.length * 3);
+  const c = new THREE.Color(color);
+  points.forEach((q, i) => { pos.set([q[0], q[1], q[2]], i * 3); col.set([c.r, c.g, c.b], i * 3); });
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('pcolor', new THREE.BufferAttribute(col, 3));
+  const o = new THREE.Points(g, dotMaterial(size, ring)); o.renderOrder = 10; o.frustumCulled = false;
+  return o;
+}
+function setDot(o, q, color) {
+  const a = o.geometry.attributes;
+  a.position.array.set([q[0], q[1], q[2]]); a.position.needsUpdate = true;
+  const c = new THREE.Color(color); a.pcolor.array.set([c.r, c.g, c.b]); a.pcolor.needsUpdate = true;
+  o.visible = true;
+}
+const GREEN = 0x1fa34a, RED = 0xd32f2f, HOVER = 0xff8a00, DOT = 0x2f5fb3, GAP = 0xf2c230;
+
+const SE = {
+  order: [], i: 0, p: null, vis: null, hover: -1, st: null, gaps: { points: [], spots: 0 },
+  probeBusy: false, probeNext: null,
+
+  async enter() {
+    $('#supbar').hidden = false; $('#suphelp').hidden = false;
+    const ids = [...S.parts.keys()];
+    $('#sb-info').textContent = 'Проверяю покрытие опорами…';
+    const g = await Promise.all(ids.map((id) => api.get(`/api/gaps/${id}`)));
+    const spots = new Map(ids.map((id, k) => [id, g[k].spots || 0]));
+    // сначала детали с пробелами, потом крупные
+    SE.order = ids.sort((a, b) => (spots.get(b) - spots.get(a)) || (S.parts.get(b).data.supports.length - S.parts.get(a).data.supports.length));
+    if (S.mode !== 'supports') return;
+    await SE.show(S.sel !== null && SE.order.includes(S.sel) ? SE.order.indexOf(S.sel) : 0);
+  },
+  exit() {
+    SE.clear();
+    $('#supbar').hidden = true; $('#suphelp').hidden = true;
+    for (const p of S.parts.values()) { p.group.visible = true; }
+    if (plateGroup) plateGroup.visible = true;
+    SE.p = null; SE.st = null;
+    setView('iso');
+    api.post('/api/finish_supports', {}).then(() => loadScene(false));
+  },
+  clear() { if (SE.vis && SE.p) SE.p.group.remove(SE.vis); SE.vis = null; SE.hover = -1; },
+  async show(i) {
+    if (!SE.order.length || i < 0) return;
+    SE.i = (i + SE.order.length) % SE.order.length;
+    SE.clear();
+    const id = SE.order[SE.i];
+    SE.p = S.parts.get(id);
+    S.reviewed.add(id);
+    for (const p of S.parts.values()) { p.group.visible = p.id === id; updateSupportVisibility(p); }
+    if (plateGroup) plateGroup.visible = false;
+    select(id);
+    SE.viewPart('bottom');
+    await SE.redraw();
+  },
+  viewPart(v) {
+    const p = SE.p; if (!p) return;
+    const box = new THREE.Box3().setFromObject(p.mesh);
+    const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+    frame(c, new THREE.Vector2(sz.x, sz.y), VIEWS[v] || VIEWS.bottom);
+  },
+  async redraw() {
+    const p = SE.p; if (!p) return;
+    const gaps = await api.get(`/api/gaps/${p.id}`);
+    if (SE.p !== p) return;
+    SE.clear();
+    SE.gaps = gaps;
+    const sup = p.data.supports;
+    const vis = new THREE.Group();
+    // линии от точки вниз до платформы
+    const lp = new Float32Array(sup.length * 6);
+    sup.forEach((q, k) => lp.set([q[0], q[1], q[2], q[0], q[1], 0], k * 6));
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+    vis.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x8fb0e6 })));
+    SE.gapDots = dots(gaps.points || [], GAP, 5); vis.add(SE.gapDots);
+    SE.dots = dots(sup, DOT, 9); vis.add(SE.dots);
+    SE.hoverDot = dots([[0, 0, 0]], HOVER, 18, true); SE.hoverDot.visible = false; vis.add(SE.hoverDot);
+    SE.ghost = dots([[0, 0, 0]], GREEN, 11); SE.ghost.visible = false; vis.add(SE.ghost);
+    SE.cross = dots([[0, 0, 0]], GREEN, 14, true); SE.cross.visible = false; vis.add(SE.cross);
+    SE.vis = vis; p.group.add(vis);
+    SE.info();
+  },
+  info() {
+    const p = SE.p; if (!p) return;
+    const n = SE.gaps.spots || 0;
+    $('#sb-info').innerHTML = `Деталь <b>${SE.i + 1} из ${SE.order.length}</b> · <b></b> · ${p.data.supports.length} опор` +
+      (n ? ` · <span class="gap">${n} ${n === 1 ? 'пробел' : n < 5 ? 'пробела' : 'пробелов'}</span>` : ' · пробелов нет');
+    $('#sb-info').querySelectorAll('b')[1].textContent = p.data.name;
+  },
+  // ближайшая опора к курсору на экране, в пределах 8 пикселей
+  nearest(ev) {
+    const p = SE.p; if (!p) return -1;
+    let best = -1, bd = 8;
+    const v = new THREE.Vector3();
+    p.data.supports.forEach((q, k) => {
+      v.set(q[0], q[1], q[2]); p.group.localToWorld(v);
+      const [x, y] = toScreen(v);
+      const d = Math.hypot(x - ev.clientX, y - ev.clientY);
+      if (d < bd) { bd = d; best = k; }
+    });
+    return best;
+  },
+  // точка под курсором (в координатах платформы)
+  cursorWorld(ev, zHint) {
+    setRay(ev);
+    const vertical = Math.abs(ray.ray.direction.z) > 0.97;
+    if (!vertical) { const h = ray.intersectObject(SE.p.mesh, false)[0]; if (h) return h.point; }
+    return planePoint(ev, zHint ?? SE.p.mesh.geometry.boundingBox.min.z);
+  },
+  // проверка «можно ли сюда» на сервере, не больше одного запроса одновременно
+  probe(X, Y, ignore, cb) {
+    SE.probeNext = { X, Y, ignore, cb };
+    if (SE.probeBusy) return;
+    const run = async () => {
+      const q = SE.probeNext; SE.probeNext = null;
+      if (!q || !SE.p) { SE.probeBusy = false; return; }
+      SE.probeBusy = true;
+      const u = `/api/probe?part=${SE.p.id}&x=${q.X}&y=${q.Y}` + (q.ignore != null ? `&ignore=${q.ignore}` : '');
+      const r = await api.get(u);
+      q.cb(r);
+      SE.probeBusy = false;
+      if (SE.probeNext) run();
+    };
+    run();
+  },
+  toLocal(pt) { return SE.p.group.worldToLocal(pt.clone()); },
+
+  move(ev) {
+    if (!SE.p || !SE.vis) return;
+    if (SE.st && SE.st.kind === 'drag') {
+      const q = SE.p.data.supports[SE.st.idx];
+      const pt = SE.cursorWorld(ev, q[2]); if (!pt) return;
+      SE.st.moved = SE.st.moved || Math.hypot(ev.clientX - SE.st.x, ev.clientY - SE.st.y) > 3;
+      if (!SE.st.moved) return;
+      SE.st.pt = pt;
+      const l = SE.toLocal(pt);
+      setDot(SE.ghost, [l.x, l.y, q[2]], SE.st.ok ? GREEN : RED);
+      SE.hoverDot.visible = false;
+      SE.probe(pt.x, pt.y, SE.st.idx, (r) => { if (SE.st && SE.st.kind === 'drag') { SE.st.ok = r.ok; setDot(SE.ghost, [l.x, l.y, q[2]], r.ok ? GREEN : RED); } });
+      return;
+    }
+    if (SE.st) return;                              // ЛКМ зажата на пустом месте
+    const k = SE.nearest(ev);
+    SE.hover = k;
+    if (k >= 0) {
+      setDot(SE.hoverDot, SE.p.data.supports[k], HOVER);
+      SE.cross.visible = false; canvas.style.cursor = 'grab';
+    } else {
+      SE.hoverDot.visible = false; canvas.style.cursor = 'crosshair';
+      const pt = SE.cursorWorld(ev); if (!pt) { SE.cross.visible = false; return; }
+      const l = SE.toLocal(pt);
+      const z = SE.p.mesh.geometry.boundingBox.min.z;
+      setDot(SE.cross, [l.x, l.y, z], SE.cross.userData.ok ? GREEN : RED);
+      SE.probe(pt.x, pt.y, null, (r) => { SE.cross.userData.ok = r.ok; if (!SE.st && SE.hover < 0) setDot(SE.cross, [l.x, l.y, z], r.ok ? GREEN : RED); });
+    }
+  },
+  down(ev) {
+    if (!SE.p) return;
+    if (SE.hover >= 0) {
+      SE.st = { kind: 'drag', idx: SE.hover, x: ev.clientX, y: ev.clientY, moved: false, ok: true };
+      canvas.style.cursor = 'grabbing';
+    } else {
+      SE.st = { kind: 'add', x: ev.clientX, y: ev.clientY };
+    }
+  },
+  async rightWhileLeft() {                     // ЛКМ зажата + ПКМ
+    const st = SE.st; if (!st) return;
+    SE.st = { kind: 'cancelled' };
+    if (SE.ghost) SE.ghost.visible = false;
+    if (st.kind === 'drag') await SE.remove(st.idx);
+  },
+  async up(ev) {
+    const st = SE.st; SE.st = null; canvas.style.cursor = 'default';
+    if (!st || st.kind === 'cancelled') return;
+    if (SE.ghost) SE.ghost.visible = false;
+    if (st.kind === 'drag') {
+      if (!st.moved || !st.pt) return;
+      const r = await api.post('/api/move_support', { part: SE.p.id, index: st.idx, x: st.pt.x, y: st.pt.y, ribs: false });
+      if (!r.ok) { toast(r.message || 'Сюда нельзя — опора осталась на месте'); return; }
+      await SE.done(r);
+    } else if (st.kind === 'add') {
+      if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) > 4) return;
+      const pt = SE.cursorWorld(ev); if (!pt) return;
+      const r = await api.post('/api/add_support', { part: SE.p.id, x: pt.x, y: pt.y, ribs: false });
+      if (!r.ok) { toast(r.message); return; }
+      await SE.done(r);
+    }
+  },
+  async remove(idx) {
+    const r = await api.post('/api/remove_support', { part: SE.p.id, index: idx, ribs: false });
+    if (!r.ok) return toast(r.message);
+    await SE.done(r);
+  },
+  async done(r) {
+    await applyResult(r, { full: false });
+    S.scene.can_undo = true; S.scene.can_redo = false; renderSide();
+    await SE.redraw();
+  },
+};
+$('#sb-prev').onclick = () => SE.show(SE.i - 1);
+$('#sb-next').onclick = () => SE.show(SE.i + 1);
+$('#sb-done').onclick = () => setMode('select');
+
+// ================================================================== режим «Поворот» (RG)
+const AX = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+const AXCOL = { x: 0xd32f2f, y: 0x2e9d3a, z: 0x2f5fd3 };
+const RG = {
+  p: null, gizmo: null, rings: {}, hot: null, st: null, lastStats: 0,
+  attach(id) {
+    RG.detach();
+    const p = S.parts.get(id); if (!p) return;
+    RG.p = p;
+    const box = p.mesh.geometry.boundingBox;
+    const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+    const R = Math.max(sz.x, sz.y, sz.z) * 0.62 + 1;
+    const g = new THREE.Group(); g.position.copy(c);
+    for (const a of ['x', 'y', 'z']) {
+      const vis = new THREE.Mesh(new THREE.TorusGeometry(R, Math.max(0.18, R * 0.012), 8, 128),
+        new THREE.MeshBasicMaterial({ color: AXCOL[a], depthTest: false, transparent: true, opacity: .9 }));
+      const hit = new THREE.Mesh(new THREE.TorusGeometry(R, Math.max(1.2, R * 0.05), 6, 96), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+      for (const m of [vis, hit]) { if (a === 'x') m.rotation.y = Math.PI / 2; if (a === 'y') m.rotation.x = Math.PI / 2; }
+      vis.renderOrder = 20; hit.userData.axis = a;
+      g.add(vis, hit); RG.rings[a] = { vis, hit };
+    }
+    RG.gizmo = g; p.group.add(g);
+    RG.center = c.clone();
+  },
+  detach() {
+    if (RG.gizmo && RG.p) RG.p.group.remove(RG.gizmo);
+    if (RG.p) { RG.p.mesh.matrixAutoUpdate = true; RG.p.mesh.position.set(0, 0, 0); RG.p.mesh.rotation.set(0, 0, 0); RG.p.mesh.updateMatrix(); }
+    RG.gizmo = null; RG.p = null; RG.rings = {}; RG.hot = null; RG.st = null;
+  },
+  ringAt(ev) {
+    if (!RG.gizmo) return null;
+    const h = pick(ev, Object.values(RG.rings).map((r) => r.hit));
+    return h ? h.object.userData.axis : null;
+  },
+  setHot(a) {
+    RG.hot = a;
+    for (const [k, r] of Object.entries(RG.rings)) r.vis.material.opacity = !a || a === k ? .95 : .25;
+    canvas.style.cursor = a ? 'grab' : 'default';
+  },
+  // угол по движению мыши вдоль касательной к кольцу в точке захвата: 0,5° на пиксель.
+  // Работает при любом виде, даже когда кольцо видно «с ребра».
+  angleAt(ev) {
+    const st = RG.st;
+    return ((ev.clientX - st.x) * st.tx + (ev.clientY - st.y) * st.ty) * 0.5;
+  },
+  down(ev) {
+    const a = RG.ringAt(ev);
+    if (!a) {               // щелчок по детали — выбрать её
+      const h = pick(ev, partMeshes());
+      if (h) select(h.object.userData.part);
+      return;
+    }
+    controls.enabled = false;
+    const h = pick(ev, Object.values(RG.rings).map((r) => r.hit));
+    const axW = AX[a].clone().applyQuaternion(RG.p.group.quaternion).normalize();
+    const cW = RG.p.group.localToWorld(RG.center.clone());
+    const tan = new THREE.Vector3().crossVectors(axW, h.point.clone().sub(cW)).normalize();
+    const s0 = toScreen(h.point), s1 = toScreen(h.point.clone().addScaledVector(tan, 2));
+    let tx = s1[0] - s0[0], ty = s1[1] - s0[1];
+    const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+    RG.st = { axis: a, deg: 0, angle0: RG.p.data.angle, x: ev.clientX, y: ev.clientY, tx, ty };
+    if (a !== 'z') { RG.p.sup.visible = false; RG.p.rib.visible = false; }
+    canvas.style.cursor = 'grabbing';
+  },
+  move(ev) {
+    if (!RG.st) { RG.setHot(RG.ringAt(ev)); return; }
+    let d = RG.angleAt(ev);
+    const step = ev.ctrlKey ? 0 : ev.shiftKey ? 1 : 5;
+    if (step) d = Math.round(d / step) * step;
+    RG.st.deg = d;
+    const p = RG.p;
+    if (RG.st.axis === 'z') {
+      p.group.rotation.z = (RG.st.angle0 + d) * Math.PI / 180;
+    } else {
+      const c = RG.center;
+      const R = new THREE.Matrix4().makeRotationAxis(AX[RG.st.axis], d * Math.PI / 180);
+      const M = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(R).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+      p.mesh.matrixAutoUpdate = false; p.mesh.matrix.copy(M);
+      const now = performance.now();
+      if (now - RG.lastStats > 120) {              // подсветка и цифры не чаще ~8 раз в секунду
+        RG.lastStats = now;
+        showStats(classify(p.mesh, new THREE.Matrix3().setFromMatrix4(R)), true);
+      }
+    }
+    $('#stage').textContent = `Поворот вокруг ${RG.st.axis.toUpperCase()}: ${d.toFixed(step ? 0 : 1)}°`;
+  },
+  async up() {
+    const st = RG.st; if (!st) return;
+    RG.st = null; controls.enabled = true; canvas.style.cursor = 'default';
+    const p = RG.p, id = p.id;
+    const reset = () => {
+      p.mesh.matrixAutoUpdate = true; p.mesh.position.set(0, 0, 0); p.mesh.rotation.set(0, 0, 0); p.mesh.updateMatrix();
+      p.mesh.userData.stats = classify(p.mesh, null); updateSupportVisibility(p); placeGroup(p); renderSide();
+    };
+    if (Math.abs(st.deg) < 1e-6) { reset(); return; }
+    if (st.axis === 'z') {
+      await applyResult(await api.post('/api/rotate', { part: id, absolute: st.angle0 + st.deg }), { full: false });
+      $('#stage').textContent = 'Готово';
+      return;
+    }
+    if (!(await confirmReset(id))) { reset(); return; }
+    $('#stage').textContent = 'Опоры считаются заново…';
+    const r = await api.post('/api/orient', { part: id, axis: st.axis, deg: st.deg });
+    reset();
+    await applyResult(r);
+    RG.attach(id);
+    $('#stage').textContent = 'Готово';
+  },
+};
+
+// ================================================================== обработчики мыши
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return;
+  down = { x: ev.clientX, y: ev.clientY };
+  if (S.mode === 'select') SEL.down(ev);
+  else if (S.mode === 'supports') SE.down(ev);
+  else if (S.mode === 'rotate') RG.down(ev);
+});
+// вторую кнопку при зажатой первой браузер присылает как mousedown, а не pointerdown
+canvas.addEventListener('mousedown', (ev) => {
+  if (ev.button === 2 && (ev.buttons & 1) && S.mode === 'supports') { ev.preventDefault(); SE.rightWhileLeft(); }
+});
+canvas.addEventListener('pointermove', (ev) => {
+  if (S.mode === 'select') SEL.move(ev);
+  else if (S.mode === 'supports') SE.move(ev);
+  else if (S.mode === 'rotate') RG.move(ev);
+});
+window.addEventListener('pointerup', async (ev) => {
+  if (ev.button !== 0 || !down) return;
+  down = null;
+  if (S.mode === 'select') { controls.enabled = true; await SEL.up(); }
+  else if (S.mode === 'supports') await SE.up(ev);
+  else if (S.mode === 'rotate') await RG.up();
 });
 
 window.addEventListener('keydown', async (e) => {
   if (e.target.tagName === 'INPUT') return;
   const k = e.key.toLowerCase();
-  if (k === 'v' || k === 'м') setMode('select');
-  if (k === 'a' || k === 'ф') setMode('add');
-  if (k === 'd' || k === 'в') setMode('del');
+  if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'я')) { e.preventDefault(); return undoRedo(e.shiftKey ? 'redo' : 'undo'); }
+  if ((e.ctrlKey || e.metaKey) && (k === 'y' || k === 'н')) { e.preventDefault(); return undoRedo('redo'); }
+  if (e.ctrlKey || e.metaKey) return;
+  if (k === 'escape') return setMode('select');
+  if (k === 'v' || k === 'м') return setMode('select');
+  if (k === 't' || k === 'е') return setMode('rotate');
+  if (k === 's' || k === 'ы') return setMode('supports');
+  if (S.mode === 'supports') {
+    if (k === 'n' || k === 'т') return SE.show(SE.i + 1);
+    if (k === 'p' || k === 'з') return SE.show(SE.i - 1);
+    if ((k === 'delete' || k === 'backspace') && SE.hover >= 0) { const i = SE.hover; SE.hover = -1; return SE.remove(i); }
+    return;
+  }
   if (S.sel === null) return;
   const p = S.parts.get(S.sel);
-  if (k === 'r' || k === 'к') afterEdit(await api.post('/api/rotate', { part: S.sel, deg: e.shiftKey ? -15 : 15 }));
+  if (k === 'r' || k === 'к') return applyResult(await api.post('/api/rotate', { part: S.sel, deg: e.shiftKey ? -15 : 15 }), { full: false });
   const step = e.shiftKey ? 5 : 0.5;
   const mv = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, step], arrowdown: [0, -step] }[k];
-  if (mv) { e.preventDefault(); afterEdit(await api.post('/api/move', { part: S.sel, dx: p.data.dx + mv[0], dy: p.data.dy + mv[1] })); }
+  if (mv) { e.preventDefault(); applyResult(await api.post('/api/move', { part: S.sel, dx: p.data.dx + mv[0], dy: p.data.dy + mv[1] }), { full: false }); }
 });
 
-// ------------------------------------------------------------------ старт
+// ================================================================== старт
 function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
 resize(); setView('iso'); loop();
 (async () => {
@@ -374,6 +855,7 @@ resize(); setView('iso'); loop();
   $('#out').value = d.output;
   await browse(d.input);
   await loadScene(true);
+  if (S.parts.size) setView('iso');
   poll();
 })();
-window.truprep = { S, setView, select, setMode, camera, controls };   // для проверки
+window.truprep = { S, SE, RG, setView, select, setMode, get camera() { return camera; }, controls, toScreen };

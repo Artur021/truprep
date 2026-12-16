@@ -106,6 +106,10 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/defaults":
                 return self._json({"input": str(default_input()),
                                    "output": str(desktop() / time.strftime("truprep_%Y_%m_%d_%H_%M"))})
+            if u.path.startswith("/api/gaps/"):
+                return self._json(SESSION.gaps(int(u.path.rsplit("/", 1)[1])))
+            if u.path == "/api/probe":
+                return self._json(SESSION.probe(q["part"], q["x"], q["y"], q.get("ignore")))
             if u.path.startswith("/api/mesh/"):
                 return self._send(200, SESSION.mesh_bytes(int(u.path.rsplit("/", 1)[1])),
                                   "application/octet-stream")
@@ -136,13 +140,25 @@ class Handler(BaseHTTPRequestHandler):
                 s.build(b["out"])
                 return self._json({"ok": True})
             if act == "add_support":
-                return self._json(s.add_support(b["part"], b["x"], b["y"]))
+                return self._json(s.add_support(b["part"], b["x"], b["y"], b.get("ribs", True)))
             if act == "remove_support":
-                return self._json(s.remove_support(b["part"], b["index"]))
+                return self._json(s.remove_support(b["part"], b["index"], b.get("ribs", True)))
+            if act == "move_support":
+                return self._json(s.move_support(b["part"], b["index"], b["x"], b["y"], b.get("ribs", True)))
+            if act == "finish_supports":
+                return self._json(s.finish_supports(b.get("part")))
+            if act == "undo":
+                return self._json(s.undo())
+            if act == "redo":
+                return self._json(s.redo())
+            if act == "orient":
+                return self._json(s.orient(b["part"], b["axis"], b["deg"]))
+            if act == "orient_reset":
+                return self._json(s.orient_reset(b["part"]))
             if act == "move":
                 return self._json(s.move(b["part"], b["dx"], b["dy"]))
             if act == "rotate":
-                return self._json(s.rotate(b["part"], b["deg"]))
+                return self._json(s.rotate(b["part"], b.get("deg"), b.get("absolute")))
             if act == "tilt":
                 return self._json(s.tilt(b["part"], b["axis"], b["deg"]))
             if act == "regenerate":
