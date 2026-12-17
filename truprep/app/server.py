@@ -109,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/api/gaps/"):
                 return self._json(SESSION.gaps(int(u.path.rsplit("/", 1)[1])))
             if u.path == "/api/probe":
-                return self._json(SESSION.probe(q["part"], q["x"], q["y"], q.get("ignore")))
+                return self._json(SESSION.probe(q["part"], q["x"], q["y"], q.get("ignore"), q.get("z")))
             if u.path.startswith("/api/mesh/"):
                 return self._send(200, SESSION.mesh_bytes(int(u.path.rsplit("/", 1)[1])),
                                   "application/octet-stream")
@@ -140,11 +140,11 @@ class Handler(BaseHTTPRequestHandler):
                 s.build(b["out"])
                 return self._json({"ok": True})
             if act == "add_support":
-                return self._json(s.add_support(b["part"], b["x"], b["y"], b.get("ribs", True)))
+                return self._json(s.add_support(b["part"], b["x"], b["y"], b.get("ribs", True), b.get("z")))
             if act == "remove_support":
                 return self._json(s.remove_support(b["part"], b["index"], b.get("ribs", True)))
             if act == "move_support":
-                return self._json(s.move_support(b["part"], b["index"], b["x"], b["y"], b.get("ribs", True)))
+                return self._json(s.move_support(b["part"], b["index"], b["x"], b["y"], b.get("ribs", True), b.get("z")))
             if act == "finish_supports":
                 return self._json(s.finish_supports(b.get("part")))
             if act == "undo":

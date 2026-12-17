@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from './vendor/three-mesh-bvh.module.js';
+
+// быстрый поиск точки на детали под курсором (нужен для опор «внутри»)
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -40,10 +46,12 @@ camera.add(sun); scene.add(persp); scene.add(ortho);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.dampingFactor = 0.15; controls.zoomToCursor = true;
 
+// ПКМ по пустому месту — вращать вид (с Shift — двигать), средняя — двигать, колесо — зум.
+// В режиме опор ЛКМ занята правкой, а ПКМ по детали ничего не делает (ЛКМ + ПКМ — удаление опоры).
 function setControlsFor(mode) {
   controls.mouseButtons = mode === 'supports'
-    ? { LEFT: null, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: null }      // ЛКМ и ПКМ заняты правкой опор
-    : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    ? { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+    : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
 }
 setControlsFor('select');
 
@@ -171,6 +179,7 @@ function makePartMesh(buf) {
     fn[f * 3] = B.x; fn[f * 3 + 1] = B.y; fn[f * 3 + 2] = B.z;
   }
   g.computeBoundingBox();
+  g.computeBoundsTree();
   const center = g.boundingBox.getCenter(new THREE.Vector3());
   g.userData = { n, fn, area, pos, center };
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .55, metalness: .15, side: THREE.DoubleSide }));
@@ -187,7 +196,7 @@ function setSupports(p, data) {
   p.sup = new THREE.InstancedMesh(S.supGeo, S.sel === p.id ? supMatSel : supMat, Math.max(1, s.length));
   p.sup.count = s.length;
   const m = new THREE.Matrix4();
-  s.forEach((q, i) => { m.makeScale(1, 1, q[2]); m.setPosition(q[0], q[1], 0); p.sup.setMatrixAt(i, m); });
+  s.forEach((q, i) => { const zb = q[3] || 0; m.makeScale(1, 1, q[2] - zb); m.setPosition(q[0], q[1], zb); p.sup.setMatrixAt(i, m); });
   p.sup.instanceMatrix.needsUpdate = true;
   p.sup.computeBoundingSphere();
   p.sup.userData = { part: p.id };
@@ -499,7 +508,7 @@ function setDot(o, q, color) {
   const c = new THREE.Color(color); a.pcolor.array.set([c.r, c.g, c.b]); a.pcolor.needsUpdate = true;
   o.visible = true;
 }
-const GREEN = 0x1fa34a, RED = 0xd32f2f, HOVER = 0xff8a00, DOT = 0x2f5fb3, GAP = 0xf2c230;
+const GREEN = 0x1fa34a, RED = 0xd32f2f, HOVER = 0xff8a00, DOT = 0x2f5fb3, GAP = 0xf2c230, INNER = 0x8e3fc4;
 
 const SE = {
   order: [], i: 0, p: null, vis: null, hover: -1, st: null, gaps: { points: [], spots: 0 },
@@ -555,11 +564,15 @@ const SE = {
     const vis = new THREE.Group();
     // линии от точки вниз до платформы
     const lp = new Float32Array(sup.length * 6);
-    sup.forEach((q, k) => lp.set([q[0], q[1], q[2], q[0], q[1], 0], k * 6));
+    sup.forEach((q, k) => lp.set([q[0], q[1], q[2], q[0], q[1], q[3] || 0], k * 6));
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
     vis.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x8fb0e6 })));
     SE.gapDots = dots(gaps.points || [], GAP, 5); vis.add(SE.gapDots);
-    SE.dots = dots(sup, DOT, 9); vis.add(SE.dots);
+    SE.dots = dots(sup, DOT, 10); vis.add(SE.dots);
+    // «внутренние» опоры (растут с детали, а не с платформы) — фиолетовые
+    const ca = SE.dots.geometry.attributes.pcolor, ci = new THREE.Color(INNER);
+    sup.forEach((q, k) => { if (q[3] > 0) ca.array.set([ci.r, ci.g, ci.b], k * 3); });
+    ca.needsUpdate = true;
     SE.hoverDot = dots([[0, 0, 0]], HOVER, 18, true); SE.hoverDot.visible = false; vis.add(SE.hoverDot);
     SE.ghost = dots([[0, 0, 0]], GREEN, 11); SE.ghost.visible = false; vis.add(SE.ghost);
     SE.cross = dots([[0, 0, 0]], GREEN, 14, true); SE.cross.visible = false; vis.add(SE.cross);
@@ -587,21 +600,22 @@ const SE = {
     return best;
   },
   // точка под курсором (в координатах платформы)
+  // точка под курсором (в координатах платформы); hit — попали ли в саму деталь (тогда z — высота этой точки)
   cursorWorld(ev, zHint) {
     setRay(ev);
-    const vertical = Math.abs(ray.ray.direction.z) > 0.97;
-    if (!vertical) { const h = ray.intersectObject(SE.p.mesh, false)[0]; if (h) return h.point; }
+    const h = ray.intersectObject(SE.p.mesh, false)[0];
+    if (h) { h.point.hit = true; return h.point; }
     return planePoint(ev, zHint ?? SE.p.mesh.geometry.boundingBox.min.z);
   },
   // проверка «можно ли сюда» на сервере, не больше одного запроса одновременно
-  probe(X, Y, ignore, cb) {
-    SE.probeNext = { X, Y, ignore, cb };
+  probe(X, Y, ignore, cb, Z) {
+    SE.probeNext = { X, Y, ignore, cb, Z };
     if (SE.probeBusy) return;
     const run = async () => {
       const q = SE.probeNext; SE.probeNext = null;
       if (!q || !SE.p) { SE.probeBusy = false; return; }
       SE.probeBusy = true;
-      const u = `/api/probe?part=${SE.p.id}&x=${q.X}&y=${q.Y}` + (q.ignore != null ? `&ignore=${q.ignore}` : '');
+      const u = `/api/probe?part=${SE.p.id}&x=${q.X}&y=${q.Y}` + (q.ignore != null ? `&ignore=${q.ignore}` : '') + (q.Z != null ? `&z=${q.Z}` : '');
       const r = await api.get(u);
       q.cb(r);
       SE.probeBusy = false;
@@ -622,7 +636,9 @@ const SE = {
       const l = SE.toLocal(pt);
       setDot(SE.ghost, [l.x, l.y, q[2]], SE.st.ok ? GREEN : RED);
       SE.hoverDot.visible = false;
-      SE.probe(pt.x, pt.y, SE.st.idx, (r) => { if (SE.st && SE.st.kind === 'drag') { SE.st.ok = r.ok; setDot(SE.ghost, [l.x, l.y, q[2]], r.ok ? GREEN : RED); } });
+      const gz = pt.hit ? l.z : q[2];
+      setDot(SE.ghost, [l.x, l.y, gz], SE.st.ok ? GREEN : RED);
+      SE.probe(pt.x, pt.y, SE.st.idx, (r) => { if (SE.st && SE.st.kind === 'drag') { SE.st.ok = r.ok; setDot(SE.ghost, [l.x, l.y, gz], r.ok ? GREEN : RED); } }, pt.hit ? pt.z : null);
       return;
     }
     if (SE.st) return;                              // ЛКМ зажата на пустом месте
@@ -635,9 +651,12 @@ const SE = {
       SE.hoverDot.visible = false; canvas.style.cursor = 'crosshair';
       const pt = SE.cursorWorld(ev); if (!pt) { SE.cross.visible = false; return; }
       const l = SE.toLocal(pt);
-      const z = SE.p.mesh.geometry.boundingBox.min.z;
+      const z = pt.hit ? l.z : SE.p.mesh.geometry.boundingBox.min.z;
       setDot(SE.cross, [l.x, l.y, z], SE.cross.userData.ok ? GREEN : RED);
-      SE.probe(pt.x, pt.y, null, (r) => { SE.cross.userData.ok = r.ok; if (!SE.st && SE.hover < 0) setDot(SE.cross, [l.x, l.y, z], r.ok ? GREEN : RED); });
+      SE.probe(pt.x, pt.y, null, (r) => {
+        SE.cross.userData.ok = r.ok;
+        if (!SE.st && SE.hover < 0) setDot(SE.cross, [l.x, l.y, z], r.ok ? (r.z_base > 0 ? INNER : GREEN) : RED);
+      }, pt.hit ? pt.z : null);
     }
   },
   down(ev) {
@@ -661,13 +680,13 @@ const SE = {
     if (SE.ghost) SE.ghost.visible = false;
     if (st.kind === 'drag') {
       if (!st.moved || !st.pt) return;
-      const r = await api.post('/api/move_support', { part: SE.p.id, index: st.idx, x: st.pt.x, y: st.pt.y, ribs: false });
+      const r = await api.post('/api/move_support', { part: SE.p.id, index: st.idx, x: st.pt.x, y: st.pt.y, z: st.pt.hit ? st.pt.z : null, ribs: false });
       if (!r.ok) { toast(r.message || 'Сюда нельзя — опора осталась на месте'); return; }
       await SE.done(r);
     } else if (st.kind === 'add') {
       if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) > 4) return;
       const pt = SE.cursorWorld(ev); if (!pt) return;
-      const r = await api.post('/api/add_support', { part: SE.p.id, x: pt.x, y: pt.y, ribs: false });
+      const r = await api.post('/api/add_support', { part: SE.p.id, x: pt.x, y: pt.y, z: pt.hit ? pt.z : null, ribs: false });
       if (!r.ok) { toast(r.message); return; }
       await SE.done(r);
     }
@@ -799,6 +818,12 @@ const RG = {
 
 // ================================================================== обработчики мыши
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// ПКМ: вращать вид, только если под курсором нет детали (решаем до того, как OrbitControls получит нажатие)
+view.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 2) return;
+  const onPart = !!pick(ev, partMeshes()) || (S.mode === 'supports' && SE.p && SE.nearest(ev) >= 0);
+  controls.mouseButtons.RIGHT = onPart ? null : THREE.MOUSE.ROTATE;
+}, { capture: true });
 canvas.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return;
   down = { x: ev.clientX, y: ev.clientY };

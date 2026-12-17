@@ -47,6 +47,8 @@ class SupportRecipe:
     hole_edge: float = 0.2         # центр опоры от края отверстия, мм (у техника 0,1–0,25)
     hole_step: float = 1.6         # шаг опор по венчику, мм; число опор = длина / шаг
     hole_n: tuple = (3, 5)         # не меньше и не больше опор на отверстие
+    inner_embed: float = 0.1       # «внутренняя» опора начинается на столько ниже поверхности детали, мм
+    inner_min_h: float = 0.3       # «внутренняя» опора не короче, мм
     min_dist: float = 1.2          # опоры не ближе этого друг к другу, мм (CAMbridge Distance2PreStrand)
     # рёбра жёсткости (CAMbridge «Projections»): крест из двух наклонных стоек
     # между соседними трубками; размеры сняты с эталонных WZA
@@ -73,9 +75,15 @@ class GenSupport:
     x: float
     y: float
     z_top: float          # высота точки касания, мм
+    z_base: float = 0.0   # откуда растёт: 0 — с платформы, иначе с поверхности детали («внутренняя» опора)
+
+    @property
+    def inner(self) -> bool:
+        return self.z_base > 1e-6
 
     def outer_d(self, z: float, r: SupportRecipe) -> float:
-        f = min(max(z / self.z_top, 0.0), 1.0) if self.z_top > 0 else 1.0
+        h = self.z_top - self.z_base
+        f = min(max((z - self.z_base) / h, 0.0), 1.0) if h > 0 else 1.0
         return r.d_bottom + (r.d_top - r.d_bottom) * f
 
 
@@ -188,7 +196,7 @@ def generate(mesh, part: int, r: SupportRecipe = SupportRecipe()) -> list[GenSup
     return out
 
 
-def _clear(mesh, x: float, y: float, z_top: float, nz: float, r: SupportRecipe) -> bool:
+def _clear(mesh, x: float, y: float, z_top: float, nz: float, r: SupportRecipe, z_start: float = -1.0) -> bool:
     """Трубка не задевает деталь ниже точки касания.
 
     Лучи вверх по окружности вершины трубки должны упираться в деталь не ниже,
@@ -199,7 +207,7 @@ def _clear(mesh, x: float, y: float, z_top: float, nz: float, r: SupportRecipe) 
     ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
     rad = r.d_top / 2 + 0.05
     slope_drop = rad * math.sqrt(max(0.0, 1 - nz * nz)) / max(abs(nz), 1e-3)
-    o = np.column_stack([x + rad * np.cos(ang), y + rad * np.sin(ang), np.full(n, -1.0)])
+    o = np.column_stack([x + rad * np.cos(ang), y + rad * np.sin(ang), np.full(n, z_start)])
     d = np.tile([0.0, 0.0, 1.0], (n, 1))
     locs, idx, _ = mesh.ray.intersects_location(o, d, multiple_hits=False)
     return all(l[2] >= z_top - slope_drop - r.clearance for l in locs)
@@ -237,7 +245,7 @@ def generate_ribs(sups: list[GenSupport], mesh=None, r: SupportRecipe = SupportR
     out: list[Rib] = []
     parts = sorted({s.part for s in sups})
     for part in parts:
-        S = [s for s in sups if s.part == part]
+        S = [s for s in sups if s.part == part and not s.inner]
         if len(S) < 2:
             continue
         P = np.array([(s.x, s.y) for s in S])
@@ -324,7 +332,8 @@ def layer_rings(sups: list[GenSupport], n_layers: int, t: float, r: SupportRecip
             out.setdefault(li, {}).setdefault(rb.part, []).append(_rib_square(cx, cy, ux, uy, r.rib_size))
     for s in sups:
         last = min(n_layers - 1, int(s.z_top / t) - 1)
-        for li in range(0, last + 1):
+        first = max(0, int((s.z_base - r.inner_embed) / t)) if s.inner else 0
+        for li in range(first, last + 1):
             z = (li + 0.5) * t
             d = s.outer_d(z, r)
             rings = out.setdefault(li, {}).setdefault(s.part, [])
@@ -602,3 +611,34 @@ def _fill_triangles(img, tri, value, shift: int = 0):
     import cv2
     for t in tri:
         cv2.fillConvexPoly(img, t, value, lineType=cv2.LINE_8, shift=shift)
+
+
+def point_ok_3d(mesh, x: float, y: float, z: float, r: SupportRecipe):
+    """Опора в точку (x, y) на поверхности детали на высоте ~z (щелчок техника в 3D).
+
+    Возвращает (z_top, z_base) или None. Под точкой ищется, во что упрётся
+    трубка: если вниз до платформы ничего нет — обычная опора (z_base = 0),
+    если внизу деталь — «внутренняя» опора с поверхности детали.
+    """
+    up = np.array([[0.0, 0.0, 1.0]])
+    # 1) сама точка касания: луч вверх чуть снизу должен попасть в нависающую грань рядом с z
+    locs, _, tri = mesh.ray.intersects_location(np.array([[x, y, z - 0.25]]), up, multiple_hits=False)
+    if len(locs) == 0 or abs(locs[0, 2] - z) > 0.3:
+        return None
+    nz = mesh.face_normals[tri[0], 2]
+    if nz >= -math.cos(math.radians(r.overhang_deg)):
+        return None
+    z_top = float(locs[0, 2])
+    # 2) что под ней
+    dn, _, tri2 = mesh.ray.intersects_location(np.array([[x, y, z_top - 0.02]]), np.array([[0.0, 0.0, -1.0]]),
+                                               multiple_hits=False)
+    z_base = float(dn[0, 2]) if len(dn) else 0.0
+    if z_base <= 0:
+        z_base = 0.0
+        if z_top < r.min_height:
+            return None
+    elif z_top - z_base < r.inner_min_h:
+        return None
+    if not _clear(mesh, x, y, z_top, nz, r, z_start=z_base + 0.02 if z_base else -1.0):
+        return None
+    return z_top, z_base

@@ -28,7 +28,7 @@ from ..layout import LayoutRecipe, Placed, footprint, layout, orient
 from ..pipeline import _slice_chunk
 from ..slicer import PartSlices, Recipe, build_wza
 from ..supports_gen import (GenSupport, Rib, SupportRecipe, _point_ok, generate, generate_ribs,
-                            layer_rings)
+                            layer_rings, point_ok_3d)
 from .. import __version__ as VERSION
 
 FLAT_DEG = 15.0          # «плоские» места: грань смотрит вниз почти горизонтально
@@ -197,7 +197,7 @@ class Session:
             "tilt": p.tilt, "bounds": b.round(3).tolist(),
             "edited": sorted(map(tuple, np.round(p.auto_supports, 4).tolist())) !=
                       sorted((round(g.x, 4), round(g.y, 4)) for g in p.supports),
-            "supports": [[round(g.x, 4), round(g.y, 4), round(g.z_top, 4)] for g in p.supports],
+            "supports": [[round(g.x, 4), round(g.y, 4), round(g.z_top, 4), round(g.z_base, 4)] for g in p.supports],
             "ribs": [[round(v, 4) for v in (r.x0, r.y0, r.z0, r.x1, r.y1, r.z1)] for r in p.ribs],
         }
 
@@ -223,7 +223,7 @@ class Session:
         p.fp = footprint(p.mesh, p.supports, p.ribs, self.lay.cell, self.sup)
 
     def _rebuild_ribs(self, p: Part):
-        ss = [GenSupport(p.id, g.x, g.y, g.z_top) for g in p.supports]
+        ss = [GenSupport(p.id, g.x, g.y, g.z_top, g.z_base) for g in p.supports]
         p.supports = ss
         p.ribs = generate_ribs(ss, p.mesh, self.sup)
         p.ribs_dirty = False
@@ -277,46 +277,54 @@ class Session:
         return self._restore(self.redo_stack, self.undo_stack, "redo")
 
     # --- опоры
-    def _spot(self, p: Part, x: float, y: float, ignore: int | None = None, search: float = 0.3):
-        """Годная точка для опоры рядом с (x, y) в координатах детали: (x, y, z) или текст причины."""
+    def _spot(self, p: Part, x: float, y: float, ignore: int | None = None, search: float = 0.3, z=None):
+        """Годная точка для опоры рядом с (x, y) в координатах детали: (x, y, z_top, z_base) или текст причины.
+
+        z — высота точки, куда щёлкнул техник (в 3D-виде). Без z опора ищется снизу, как у автоматики;
+        с z можно поставить опору и туда, где снизу её закрывает сама деталь («внутренняя» опора)."""
         cands = [(x, y)]
         for rr in (0.1, 0.2, 0.3):
             if rr > search + 1e-9:
                 break
             cands += [(x + rr * math.cos(a), y + rr * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 12, endpoint=False)]
-        reason = "Сюда опору поставить нельзя: над точкой нет нависания или трубка заденет деталь"
+        reason = "Сюда опору поставить нельзя: здесь нет нависания или трубка заденет деталь"
         for cx, cy in cands:
-            z = _point_ok(p.mesh, cx, cy, self.sup)
             if z is None:
+                zt = _point_ok(p.mesh, cx, cy, self.sup)
+                res = None if zt is None else (zt, 0.0)
+            else:
+                res = point_ok_3d(p.mesh, cx, cy, float(z), self.sup)
+            if res is None:
                 continue
-            near = min((math.hypot(g.x - cx, g.y - cy) for k, g in enumerate(p.supports) if k != ignore), default=9)
+            near = min((math.hypot(g.x - cx, g.y - cy) for k, g in enumerate(p.supports)
+                        if k != ignore and abs(g.z_top - res[0]) < 1.0), default=9)
             if near < self.sup.d_bottom + 0.05:
                 reason = f"Слишком близко к соседней опоре ({near:.2f} мм)"
                 continue
-            return cx, cy, z
+            return cx, cy, res[0], res[1]
         return reason
 
-    def probe(self, pid, X, Y, ignore=None) -> dict:
+    def probe(self, pid, X, Y, ignore=None, z=None) -> dict:
         """Можно ли поставить опору (для зелёного/красного под курсором). Точку не ищет рядом."""
         with self.lock:
             p = self._part(pid)
             x, y = p.to_local(float(X), float(Y))
-            r = self._spot(p, x, y, None if ignore is None else int(ignore), search=0.0)
+            r = self._spot(p, x, y, None if ignore is None else int(ignore), search=0.0, z=z)
             if isinstance(r, str):
                 return {"ok": False, "message": r}
-            return {"ok": True, "z": r[2]}
+            return {"ok": True, "z": r[2], "z_base": r[3]}
 
-    def add_support(self, pid, X, Y, ribs_now: bool = True) -> dict:
+    def add_support(self, pid, X, Y, ribs_now: bool = True, z=None) -> dict:
         with self.lock:
             p = self._part(pid)
-            r = self._spot(p, *p.to_local(float(X), float(Y)))
+            r = self._spot(p, *p.to_local(float(X), float(Y)), z=z)
             if isinstance(r, str):
                 return {"ok": False, "message": r}
             self._push_undo(p)
-            x, y, z = r
-            p.supports.append(GenSupport(p.id, x, y, z))
+            x, y, z, zb = r
+            p.supports.append(GenSupport(p.id, x, y, z, zb))
             self._supports_changed(p, ribs_now)
-            self._edit("add_support", p, x=round(x, 3), y=round(y, 3), z=round(z, 3),
+            self._edit("add_support", p, x=round(x, 3), y=round(y, 3), z=round(z, 3), z_base=round(zb, 3),
                        auto_nearest=round(self._nearest_auto(p, x, y), 3))
             return {"ok": True, "part": self._part_json(p)}
 
@@ -329,24 +337,25 @@ class Session:
             self._push_undo(p)
             g = p.supports.pop(int(idx))
             self._supports_changed(p, ribs_now)
-            self._edit("remove_support", p, x=round(g.x, 3), y=round(g.y, 3), z=round(g.z_top, 3),
+            self._edit("remove_support", p, x=round(g.x, 3), y=round(g.y, 3), z=round(g.z_top, 3), z_base=round(g.z_base, 3),
                        was_auto=self._nearest_auto(p, g.x, g.y) < 1e-3)
             return {"ok": True, "part": self._part_json(p)}
 
-    def move_support(self, pid, idx, X, Y, ribs_now: bool = True) -> dict:
+    def move_support(self, pid, idx, X, Y, ribs_now: bool = True, z=None) -> dict:
         with self.lock:
             p = self._part(pid)
             idx = int(idx)
-            r = self._spot(p, *p.to_local(float(X), float(Y)), ignore=idx, search=0.1)
+            r = self._spot(p, *p.to_local(float(X), float(Y)), ignore=idx, search=0.1, z=z)
             if isinstance(r, str):
                 return {"ok": False, "message": r}
             self._push_undo(p)
             old = p.supports[idx]
-            x, y, z = r
-            p.supports[idx] = GenSupport(p.id, x, y, z)
+            x, y, z, zb = r
+            p.supports[idx] = GenSupport(p.id, x, y, z, zb)
             self._supports_changed(p, ribs_now)
             self._edit("move_support", p, frm=[round(old.x, 3), round(old.y, 3), round(old.z_top, 3)],
-                       to=[round(x, 3), round(y, 3), round(z, 3)], dist=round(math.hypot(x - old.x, y - old.y), 3),
+                       to=[round(x, 3), round(y, 3), round(z, 3)], z_base=round(zb, 3),
+                       dist=round(math.hypot(x - old.x, y - old.y), 3),
                        was_auto=self._nearest_auto(p, old.x, old.y) < 1e-3)
             return {"ok": True, "part": self._part_json(p)}
 
@@ -469,7 +478,7 @@ class Session:
             self.failed = [f for f in self.failed if f != p.name]
             for k, q in enumerate(self.parts):
                 q.id = k
-                q.supports = [GenSupport(k, g.x, g.y, g.z_top) for g in q.supports]
+                q.supports = [GenSupport(k, g.x, g.y, g.z_top, g.z_base) for g in q.supports]
                 q.ribs = [Rib(k, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1) for r in q.ribs]
                 if q.place:
                     q.place = Placed(k, q.place.angle, q.place.dx, q.place.dy)
@@ -541,7 +550,7 @@ class Session:
                 m.apply_transform(M)
                 meshes.append(m)
                 for g in p.supports:
-                    sups.append(GenSupport(k, *p.to_platform(g.x, g.y), g.z_top))
+                    sups.append(GenSupport(k, *p.to_platform(g.x, g.y), g.z_top, g.z_base))
                 for r in p.ribs:
                     a, b = p.to_platform(r.x0, r.y0), p.to_platform(r.x1, r.y1)
                     ribs.append(Rib(k, a[0], a[1], r.z0, b[0], b[1], r.z1))
@@ -580,7 +589,7 @@ class Session:
         ET.ElementTree(root).write(out_dir / "Placement.xml", encoding="utf-8", xml_declaration=True)
         with open(out_dir / "edits.json", "w", encoding="utf-8") as f:
             json.dump({"version": VERSION, "edits": log, "auto_supports": auto,
-                       "final_supports": {names[k]: [[g.x, g.y, g.z_top] for g in sups if g.part == k]
+                       "final_supports": {names[k]: [[g.x, g.y, g.z_top, g.z_base] for g in sups if g.part == k]
                                           for k in range(len(names))}},
                       f, ensure_ascii=False, indent=1)
         (out_dir / "Version.txt").write_text(f"truprep {VERSION}\n", encoding="utf-8")
