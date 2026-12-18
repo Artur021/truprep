@@ -60,6 +60,7 @@ function resize() {
   renderer.setSize(w, h);
   persp.aspect = a; persp.updateProjectionMatrix();
   ortho.left = -ORTHO_H * a; ortho.right = ORTHO_H * a; ortho.top = ORTHO_H; ortho.bottom = -ORTHO_H; ortho.updateProjectionMatrix();
+  for (const m of DOT_MATS) m.uniforms.vh.value = renderer.domElement.height;
 }
 window.addEventListener('resize', resize);
 
@@ -480,26 +481,36 @@ const SEL = {
 };
 
 // ================================================================== режим «Опоры» (SE)
-function dotMaterial(size, ring = false) {
-  return new THREE.ShaderMaterial({
-    uniforms: { size: { value: size * renderer.getPixelRatio() }, ring: { value: ring ? 1 : 0 } },
-    vertexShader: `attribute vec3 pcolor; varying vec3 vC; uniform float size;
-      void main(){ vC = pcolor; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = size; }`,
+// Точки опор — настоящего размера на модели (мм): растут при приближении, уменьшаются при отдалении,
+// но не меньше minPx пикселей, чтобы не пропадать.
+const DOT_MATS = new Set();
+function dotMaterial(mm, minPx, ring = false) {
+  const m = new THREE.ShaderMaterial({
+    uniforms: { mm: { value: mm }, minPx: { value: minPx * renderer.getPixelRatio() }, vh: { value: renderer.domElement.height }, ring: { value: ring ? 1 : 0 } },
+    vertexShader: `attribute vec3 pcolor; varying vec3 vC; uniform float mm; uniform float minPx; uniform float vh;
+      void main(){ vC = pcolor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+        float ppm = projectionMatrix[1][1] * vh * 0.5;               // пикселей на мм (ортография)
+        if (projectionMatrix[3][3] == 0.0) ppm /= -mv.z;             // перспектива
+        gl_PointSize = max(minPx, mm * ppm); }`,
     fragmentShader: `varying vec3 vC; uniform float ring;
       void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d); if (r > 0.5) discard;
         if (ring > 0.5) { if (r < 0.32) discard; gl_FragColor = vec4(vC, 1.0); return; }
-        gl_FragColor = vec4(r > 0.36 ? vC * 0.55 : vC, 1.0); }`,
+        gl_FragColor = vec4(r > 0.38 ? vC * 0.55 : vC, 1.0); }`,
     depthTest: false, transparent: true,
   });
+  DOT_MATS.add(m);
+  return m;
 }
-function dots(points, color, size, ring = false) {
+// сколько пикселей экрана сейчас занимает 1 мм у цели камеры
+function pxPerMM() { return canvas.clientHeight / visibleHeight(); }
+function dots(points, color, mm, minPx, ring = false) {
   const g = new THREE.BufferGeometry();
   const pos = new Float32Array(points.length * 3), col = new Float32Array(points.length * 3);
   const c = new THREE.Color(color);
   points.forEach((q, i) => { pos.set([q[0], q[1], q[2]], i * 3); col.set([c.r, c.g, c.b], i * 3); });
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('pcolor', new THREE.BufferAttribute(col, 3));
-  const o = new THREE.Points(g, dotMaterial(size, ring)); o.renderOrder = 10; o.frustumCulled = false;
+  const o = new THREE.Points(g, dotMaterial(mm, minPx, ring)); o.renderOrder = 10; o.frustumCulled = false;
   return o;
 }
 function setDot(o, q, color) {
@@ -534,7 +545,10 @@ const SE = {
     setView('iso');
     api.post('/api/finish_supports', {}).then(() => loadScene(false));
   },
-  clear() { if (SE.vis && SE.p) SE.p.group.remove(SE.vis); SE.vis = null; SE.hover = -1; },
+  clear() {
+    if (SE.vis) { SE.vis.traverse((o) => { if (o.material && DOT_MATS.delete(o.material)) o.material.dispose(); }); if (SE.p) SE.p.group.remove(SE.vis); }
+    SE.vis = null; SE.hover = -1;
+  },
   async show(i) {
     if (!SE.order.length || i < 0) return;
     SE.i = (i + SE.order.length) % SE.order.length;
@@ -566,16 +580,15 @@ const SE = {
     const lp = new Float32Array(sup.length * 6);
     sup.forEach((q, k) => lp.set([q[0], q[1], q[2], q[0], q[1], q[3] || 0], k * 6));
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
-    vis.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x8fb0e6 })));
-    SE.gapDots = dots(gaps.points || [], GAP, 5); vis.add(SE.gapDots);
-    SE.dots = dots(sup, DOT, 10); vis.add(SE.dots);
+    SE.lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x8fb0e6 })); vis.add(SE.lines);
+    SE.gapDots = dots(gaps.points || [], GAP, 0.15, 3); vis.add(SE.gapDots);
+    SE.dots = dots(sup, DOT, 0.39, 4); vis.add(SE.dots);           // Ø вершины опоры 0,39 мм
     // «внутренние» опоры (растут с детали, а не с платформы) — фиолетовые
     const ca = SE.dots.geometry.attributes.pcolor, ci = new THREE.Color(INNER);
     sup.forEach((q, k) => { if (q[3] > 0) ca.array.set([ci.r, ci.g, ci.b], k * 3); });
     ca.needsUpdate = true;
-    SE.hoverDot = dots([[0, 0, 0]], HOVER, 18, true); SE.hoverDot.visible = false; vis.add(SE.hoverDot);
-    SE.ghost = dots([[0, 0, 0]], GREEN, 11); SE.ghost.visible = false; vis.add(SE.ghost);
-    SE.cross = dots([[0, 0, 0]], GREEN, 14, true); SE.cross.visible = false; vis.add(SE.cross);
+    SE.hoverDot = dots([[0, 0, 0]], HOVER, 0.75, 11, true); SE.hoverDot.visible = false; vis.add(SE.hoverDot);
+    SE.cross = dots([[0, 0, 0]], GREEN, 0.6, 10, true); SE.cross.visible = false; vis.add(SE.cross);
     SE.vis = vis; p.group.add(vis);
     SE.info();
   },
@@ -586,10 +599,10 @@ const SE = {
       (n ? ` · <span class="gap">${n} ${n === 1 ? 'пробел' : n < 5 ? 'пробела' : 'пробелов'}</span>` : ' · пробелов нет');
     $('#sb-info').querySelectorAll('b')[1].textContent = p.data.name;
   },
-  // ближайшая опора к курсору на экране, в пределах 8 пикселей
+  // ближайшая опора к курсору на экране: в пределах самой точки + 4 пикселя, но не меньше 8
   nearest(ev) {
     const p = SE.p; if (!p) return -1;
-    let best = -1, bd = 8;
+    let best = -1, bd = Math.max(8, 0.39 * pxPerMM() / 2 + 4);
     const v = new THREE.Vector3();
     p.data.supports.forEach((q, k) => {
       v.set(q[0], q[1], q[2]); p.group.localToWorld(v);
@@ -624,21 +637,36 @@ const SE = {
     run();
   },
   toLocal(pt) { return SE.p.group.worldToLocal(pt.clone()); },
+  // показать опору idx в точке (x, y, z) нужным цветом — сама точка и её линия вниз
+  place(idx, x, y, z, zb, color) {
+    const a = SE.dots.geometry.attributes;
+    a.position.array.set([x, y, z], idx * 3); a.position.needsUpdate = true;
+    const c = new THREE.Color(color); a.pcolor.array.set([c.r, c.g, c.b], idx * 3); a.pcolor.needsUpdate = true;
+    const lp = SE.lines.geometry.attributes.position;
+    lp.array.set([x, y, z, x, y, zb], idx * 6); lp.needsUpdate = true;
+  },
+  restore(idx) {
+    const q = SE.p.data.supports[idx];
+    SE.place(idx, q[0], q[1], q[2], q[3] || 0, q[3] > 0 ? INNER : DOT);
+  },
 
   move(ev) {
     if (!SE.p || !SE.vis) return;
     if (SE.st && SE.st.kind === 'drag') {
-      const q = SE.p.data.supports[SE.st.idx];
+      // точка идёт за мышью сразу; цвет — можно ли её сюда поставить
+      const st = SE.st, q = SE.p.data.supports[st.idx];
       const pt = SE.cursorWorld(ev, q[2]); if (!pt) return;
-      SE.st.moved = SE.st.moved || Math.hypot(ev.clientX - SE.st.x, ev.clientY - SE.st.y) > 3;
-      if (!SE.st.moved) return;
-      SE.st.pt = pt;
+      st.moved = st.moved || Math.hypot(ev.clientX - st.x, ev.clientY - st.y) > 2;
+      st.pt = pt;
       const l = SE.toLocal(pt);
-      setDot(SE.ghost, [l.x, l.y, q[2]], SE.st.ok ? GREEN : RED);
-      SE.hoverDot.visible = false;
       const gz = pt.hit ? l.z : q[2];
-      setDot(SE.ghost, [l.x, l.y, gz], SE.st.ok ? GREEN : RED);
-      SE.probe(pt.x, pt.y, SE.st.idx, (r) => { if (SE.st && SE.st.kind === 'drag') { SE.st.ok = r.ok; setDot(SE.ghost, [l.x, l.y, gz], r.ok ? GREEN : RED); } }, pt.hit ? pt.z : null);
+      const show = () => SE.place(st.idx, l.x, l.y, gz, st.zb ?? (q[3] || 0), st.ok ? (st.zb > 0 ? INNER : GREEN) : RED);
+      show();
+      SE.probe(pt.x, pt.y, st.idx, (r) => {
+        if (SE.st !== st) return;
+        st.ok = r.ok; if (r.ok) st.zb = r.z_base;
+        if (st.pt === pt) show();
+      }, pt.hit ? pt.z : null);
       return;
     }
     if (SE.st) return;                              // ЛКМ зажата на пустом месте
@@ -664,6 +692,8 @@ const SE = {
     if (SE.hover >= 0) {
       SE.st = { kind: 'drag', idx: SE.hover, x: ev.clientX, y: ev.clientY, moved: false, ok: true };
       canvas.style.cursor = 'grabbing';
+      SE.hoverDot.visible = false;
+      SE.move(ev);                                  // сразу под курсор
     } else {
       SE.st = { kind: 'add', x: ev.clientX, y: ev.clientY };
     }
@@ -671,17 +701,15 @@ const SE = {
   async rightWhileLeft() {                     // ЛКМ зажата + ПКМ
     const st = SE.st; if (!st) return;
     SE.st = { kind: 'cancelled' };
-    if (SE.ghost) SE.ghost.visible = false;
     if (st.kind === 'drag') await SE.remove(st.idx);
   },
   async up(ev) {
     const st = SE.st; SE.st = null; canvas.style.cursor = 'default';
     if (!st || st.kind === 'cancelled') return;
-    if (SE.ghost) SE.ghost.visible = false;
     if (st.kind === 'drag') {
-      if (!st.moved || !st.pt) return;
+      if (!st.moved || !st.pt) { SE.restore(st.idx); return; }
       const r = await api.post('/api/move_support', { part: SE.p.id, index: st.idx, x: st.pt.x, y: st.pt.y, z: st.pt.hit ? st.pt.z : null, ribs: false });
-      if (!r.ok) { toast(r.message || 'Сюда нельзя — опора осталась на месте'); return; }
+      if (!r.ok) { SE.restore(st.idx); toast(r.message || 'Сюда нельзя — опора осталась на месте'); return; }
       await SE.done(r);
     } else if (st.kind === 'add') {
       if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) > 4) return;
