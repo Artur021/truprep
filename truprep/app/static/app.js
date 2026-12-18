@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import { TrackballControls } from './vendor/TrackballControls.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from './vendor/three-mesh-bvh.module.js';
 
 // быстрый поиск точки на детали под курсором (нужен для опор «внутри»)
@@ -43,15 +44,40 @@ const persp = new THREE.PerspectiveCamera(35, 1, 0.5, 3000);
 const ortho = new THREE.OrthographicCamera(-ORTHO_H, ORTHO_H, ORTHO_H, -ORTHO_H, -3000, 3000);
 let camera = ortho;
 camera.add(sun); scene.add(persp); scene.add(ortho);
-const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true; controls.dampingFactor = 0.15; controls.zoomToCursor = true;
+// Два вида управления камерой: на платформе — OrbitControls (вид не вращается в «Выборе»),
+// в правке опор — TrackballControls: деталь крутится свободно во все стороны, без упора в полюсах.
+const orbit = new OrbitControls(camera, canvas);
+orbit.enableDamping = true; orbit.dampingFactor = 0.15; orbit.zoomToCursor = true;
+const track = new TrackballControls(camera, canvas);
+track.enabled = false; track.keys = [null, null, null];          // A/S/D заняты нашими клавишами
+track.rotateSpeed = 3.0; track.zoomSpeed = 1.5; track.panSpeed = 0.9; track.staticMoving = true;
+let controls = orbit;
 
 // ПКМ по пустому месту — вращать вид (с Shift — двигать), средняя — двигать, колесо — зум.
 // В режиме опор ЛКМ занята правкой, а ПКМ по детали ничего не делает (ЛКМ + ПКМ — удаление опоры).
+// «Выбор»: вид не вращается — ПКМ и средняя двигают, колесо — зум.
+// «Поворот»: ЛКМ/ПКМ по пустому месту вращают вид.
+// «Опоры»: свободное вращение (trackball) ПКМ по пустому месту, средняя — двигать, ЛКМ занята правкой.
 function setControlsFor(mode) {
-  controls.mouseButtons = mode === 'supports'
-    ? { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
-    : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+  const want = mode === 'supports' ? track : orbit;
+  if (want !== controls) {
+    want.target.copy(controls.target);
+    controls.enabled = false;
+    if (want === orbit) { camera.up.set(0, 0, 1); }
+    want.object = camera; want.enabled = true;
+    controls = want;
+    if (want === track) track.handleResize?.();
+  }
+  if (mode === 'supports') {
+    track.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+  } else if (mode === 'select') {
+    orbit.enableRotate = false;
+    orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+  } else {
+    orbit.enableRotate = true;
+    orbit.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
+  }
+  controls.update();
 }
 setControlsFor('select');
 
@@ -82,13 +108,14 @@ function useCamera(next) {
   }
   next.updateProjectionMatrix();
   camera.remove(sun); next.add(sun);
-  camera = next; controls.object = next; controls.update();
+  camera = next; orbit.object = next; track.object = next; controls.update();
 }
 $('#t-persp').onchange = (e) => useCamera(e.target.checked ? persp : ortho);
 
 // направление взгляда и размер кадра
 function frame(center, size, dirArr) {
   const dir = new THREE.Vector3(...dirArr).normalize();
+  camera.up.set(0, 0, 1);
   controls.target.copy(center);
   const a = canvas.clientWidth / Math.max(1, canvas.clientHeight);
   const h = Math.max(size.y || size, (size.x || size) / a) * 1.15;
@@ -123,7 +150,8 @@ function buildPlate(plate) {
 }
 
 // ================================================================== детали
-const COL = { part: new THREE.Color(0xc3c8cf), over: new THREE.Color(0xec7d84), flat: new THREE.Color(0xa3222b) };
+const COL = { part: new THREE.Color(0xc3c8cf), over: new THREE.Color(0xec7d84), flat: new THREE.Color(0xa3222b),
+  ok: new THREE.Color(0x4fb06d), bad: new THREE.Color(0xe0484f) };
 const supMat = new THREE.MeshStandardMaterial({ color: 0x2f5fb3, roughness: .6 });
 const supMatSel = new THREE.MeshStandardMaterial({ color: 0x3f7ae0, roughness: .6, emissive: 0x0b2a66, emissiveIntensity: .4 });
 const ribMat = new THREE.LineBasicMaterial({ color: 0x6d93d6 });
@@ -187,7 +215,40 @@ function makePartMesh(buf) {
   m.userData.stats = classify(m, null);
   return m;
 }
-function applyHighlight() { for (const p of S.parts.values()) p.mesh.userData.stats = classify(p.mesh, null); }
+function applyHighlight() { for (const p of S.parts.values()) { p.colorMode = null; paintPart(p); } }
+
+// Цвет детали: на платформе («Выбор») — зелёная, если всё в порядке, красная, если пересекается
+// с соседней или выходит за рабочую зону; в «Повороте» и «Опорах» — подсветка нависаний.
+function paintPart(p) {
+  const bad = S.scene ? S.scene.problems.some((pr) => pr.parts.includes(p.id)) : false;
+  const want = S.mode === 'select' ? (bad ? 'bad' : 'ok') : 'hl';
+  if (p.colorMode === want) return;
+  p.colorMode = want;
+  if (want === 'hl') { p.mesh.userData.stats = classify(p.mesh, null); return; }
+  const c = COL[want], col = p.mesh.geometry.attributes.color.array;
+  for (let i = 0; i < col.length; i += 3) { col[i] = c.r; col[i + 1] = c.g; col[i + 2] = c.b; }
+  p.mesh.geometry.attributes.color.needsUpdate = true;
+}
+
+// Красные пятна на платформе там, где детали пересекаются / ближе зазора / вылезают за зону
+let probGroup = null;
+function drawProblems() {
+  if (probGroup) { scene.remove(probGroup); probGroup.traverse((o) => { o.geometry?.dispose(); }); }
+  probGroup = new THREE.Group();
+  const fill = new THREE.MeshBasicMaterial({ color: 0xffd21f, transparent: true, opacity: .85, depthTest: false, side: THREE.DoubleSide });
+  const edge = new THREE.LineBasicMaterial({ color: 0x7a0000, depthTest: false });
+  for (const pr of (S.scene?.problems || [])) {
+    for (const poly of pr.shapes || []) {
+      const shape = new THREE.Shape(poly.map(([x, y]) => new THREE.Vector2(x, y)));
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), fill); m.position.z = 0.05; m.renderOrder = 30;
+      const pts = poly.concat([poly[0]]).map(([x, y]) => new THREE.Vector3(x, y, 0.06));
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), edge); l.renderOrder = 31;
+      probGroup.add(m, l);
+    }
+  }
+  probGroup.visible = S.mode === 'select';
+  scene.add(probGroup);
+}
 
 function setSupports(p, data) {
   p.data = data;
@@ -228,7 +289,7 @@ async function fetchMesh(id) {
 async function replaceMesh(p) {
   const mesh = await fetchMesh(p.id);
   p.group.remove(p.mesh); p.mesh.geometry.dispose();
-  p.mesh = mesh; p.group.add(mesh);
+  p.mesh = mesh; p.group.add(mesh); p.colorMode = null;
   if (S.sel === p.id) select(p.id);
 }
 
@@ -275,6 +336,8 @@ async function applyResult(r, opts = {}) {
 // ================================================================== панель
 function renderSide() {
   const sc = S.scene; if (!sc) return;
+  for (const p of S.parts.values()) paintPart(p);
+  if (S.problemsKey !== JSON.stringify(sc.problems)) { S.problemsKey = JSON.stringify(sc.problems); drawProblems(); }
   const has = sc.parts.length > 0;
   $('#platform').hidden = !has; $('#save').hidden = !has;
   const bad = new Set(sc.problems.flatMap((p) => p.parts));
@@ -372,7 +435,7 @@ async function poll() {
   $('#msg').className = s.error ? 'err' : '';
   $$('#calc, #build, #relayout').forEach((b) => (b.disabled = s.busy));
   if (s.busy) { setTimeout(poll, 400); return; }
-  if (S.pendingMeshes && !s.error) { S.pendingMeshes = false; await loadScene(true); setView('iso'); }
+  if (S.pendingMeshes && !s.error) { S.pendingMeshes = false; await loadScene(true); setView('top'); }
   else if (S.pendingScene) { S.pendingScene = false; await loadScene(false); }
 }
 
@@ -421,13 +484,15 @@ function setMode(m) {
   if (prev === 'rotate') RG.detach();
   S.mode = m;
   document.body.classList.toggle('mode-supports', m === 'supports');
+  document.body.classList.toggle('mode-select', m === 'select');
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
   setControlsFor(m);
   $('#rothelp').hidden = m !== 'rotate';
   canvas.style.cursor = 'default';
   if (m === 'supports') SE.enter();
   if (m === 'rotate' && S.sel !== null) RG.attach(S.sel);
-  for (const p of S.parts.values()) updateSupportVisibility(p);
+  for (const p of S.parts.values()) { updateSupportVisibility(p); paintPart(p); }
+  if (probGroup) probGroup.visible = m === 'select';
 }
 $$('#modes button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
 $$('#views button').forEach((b) => (b.onclick = () => { if (S.mode === 'supports') SE.viewPart(b.dataset.view); else setView(b.dataset.view); }));
@@ -542,7 +607,7 @@ const SE = {
     for (const p of S.parts.values()) { p.group.visible = true; }
     if (plateGroup) plateGroup.visible = true;
     SE.p = null; SE.st = null;
-    setView('iso');
+    setView('top');
     api.post('/api/finish_supports', {}).then(() => loadScene(false));
   },
   clear() {
@@ -849,6 +914,7 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 // ПКМ: вращать вид, только если под курсором нет детали (решаем до того, как OrbitControls получит нажатие)
 view.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 2) return;
+  if (S.mode === 'select') return;                    // в «Выборе» ПКМ всегда двигает вид
   const onPart = !!pick(ev, partMeshes()) || (S.mode === 'supports' && SE.p && SE.nearest(ev) >= 0);
   controls.mouseButtons.RIGHT = onPart ? null : THREE.MOUSE.ROTATE;
 }, { capture: true });
@@ -871,7 +937,7 @@ canvas.addEventListener('pointermove', (ev) => {
 window.addEventListener('pointerup', async (ev) => {
   if (ev.button !== 0 || !down) return;
   down = null;
-  if (S.mode === 'select') { controls.enabled = true; await SEL.up(); }
+  if (S.mode === 'select') { orbit.enabled = true; await SEL.up(); }
   else if (S.mode === 'supports') await SE.up(ev);
   else if (S.mode === 'rotate') await RG.up();
 });
@@ -902,13 +968,14 @@ window.addEventListener('keydown', async (e) => {
 
 // ================================================================== старт
 function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
-resize(); setView('iso'); loop();
+window.addEventListener('resize', () => track.handleResize());
+resize(); setView('top'); loop();
 (async () => {
   const d = await api.get('/api/defaults');
   $('#out').value = d.output;
   await browse(d.input);
   await loadScene(true);
-  if (S.parts.size) setView('iso');
+  if (S.parts.size) setView('top');
   poll();
 })();
-window.truprep = { S, SE, RG, setView, select, setMode, get camera() { return camera; }, controls, toScreen };
+window.truprep = { S, SE, RG, setView, select, setMode, get camera() { return camera; }, get controls() { return controls; }, toScreen };

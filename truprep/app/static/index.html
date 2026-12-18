@@ -10,7 +10,7 @@
 { "imports": { "three": "./vendor/three.module.min.js" } }
 </script>
 </head>
-<body>
+<body class="mode-select">
 <aside id="side">
   <header>
     <div class="brand">truprep <span id="ver"></span></div>
@@ -104,9 +104,12 @@
     </div>
   </div>
   <div id="legend">
-    <span><i style="background:#c3c8cf"></i>деталь</span>
-    <span><i style="background:#ec7d84"></i>нужна опора</span>
-    <span><i style="background:#a3222b"></i>плоское снизу</span>
+    <span class="sel-only"><i style="background:#4fb06d"></i>деталь в порядке</span>
+    <span class="sel-only"><i style="background:#e0484f"></i>пересекается или за краем</span>
+    <span class="sel-only"><i style="background:#ffd21f;outline:1px solid #7a0000"></i>место пересечения</span>
+    <span class="hl-only"><i style="background:#c3c8cf"></i>деталь</span>
+    <span class="hl-only"><i style="background:#ec7d84"></i>нужна опора</span>
+    <span class="hl-only"><i style="background:#a3222b"></i>плоское снизу</span>
     <span><i style="background:#2f5fb3"></i>опоры</span>
     <span class="sup-only"><i style="background:#8e3fc4"></i>опора с детали</span>
     <span class="sup-only"><i style="background:#f2c230"></i>пробел &gt; 1,4 мм</span>

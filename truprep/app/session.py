@@ -502,6 +502,20 @@ class Session:
         from ..layout import _rotate_mask
         masks = []
         out = []
+        yy, xx = np.mgrid[0:n, 0:n]
+        outside_zone = (np.hypot(org + (xx + 0.5) * cell, org + (yy + 0.5) * cell) > R).astype(np.uint8)
+
+        def shapes(mask) -> list:
+            """Контуры области на растре → многоугольники в мм на платформе (для красной подсветки)."""
+            cs, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            res = []
+            for c in cs:
+                c = c.reshape(-1, 2)
+                if len(c) < 3:                      # тонкая полоска — раздуть до квадратика
+                    x, y = c.mean(0)
+                    c = np.array([[x - .5, y - .5], [x + .5, y - .5], [x + .5, y + .5], [x - .5, y + .5]])
+                res.append(np.round(org + (c + 0.5) * cell, 3).tolist())
+            return res
         for p in self.parts:
             if not p.place or not p.fp:
                 continue
@@ -515,22 +529,26 @@ class Session:
             if rr.min() > R:
                 out.append({"kind": "outside", "parts": [p.id], "text": f"{p.name}: не на платформе"})
                 continue
-            if rr.max() > R + cell:
-                out.append({"kind": "outside", "parts": [p.id],
-                            "text": f"{p.name}: выходит за рабочую зону на {rr.max() - R:.1f} мм"})
             canvas = np.zeros((n, n), np.uint8)
             h, w = m.shape
             u0, v0, u1, v1 = max(u, 0), max(v, 0), min(u + w, n), min(v + h, n)
             if u1 > u0 and v1 > v0:
                 canvas[v0:v1, u0:u1] = m[v0 - v:v1 - v, u0 - u:u1 - u]
+            if rr.max() > R + cell:
+                out.append({"kind": "outside", "parts": [p.id],
+                            "text": f"{p.name}: выходит за рабочую зону на {rr.max() - R:.1f} мм",
+                            "shapes": shapes(canvas & outside_zone)})
             masks.append((p, canvas))
         for a in range(len(masks)):
             da = cv2.dilate(masks[a][1], kern)
             for b in range(a + 1, len(masks)):
                 if np.any(da & masks[b][1]):
                     pa, pb = masks[a][0], masks[b][0]
+                    db = cv2.dilate(masks[b][1], kern)
+                    real = bool(np.any(masks[a][1] & masks[b][1]))
                     out.append({"kind": "overlap", "parts": [pa.id, pb.id],
-                                "text": f"{pa.name} и {pb.name}: ближе {self.lay.spacing} мм или пересекаются"})
+                                "text": f"{pa.name} и {pb.name}: " + ("пересекаются" if real else f"ближе {self.lay.spacing} мм"),
+                                "shapes": shapes(da & db)})
         return out
 
     # ------------------------------------------------------------ сохранение

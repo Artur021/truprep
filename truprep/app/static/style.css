@@ -93,3 +93,7 @@ button.primary-s { background: var(--accent); border-color: var(--accent); color
 #legend .sup-only { display: none; }
 body.mode-supports #legend .sup-only { display: inline; }
 #toolbar button:disabled { opacity: .35; }
+
+#legend .sel-only { display: none; }
+body.mode-select #legend .sel-only { display: inline; }
+body.mode-select #legend .hl-only { display: none; }
