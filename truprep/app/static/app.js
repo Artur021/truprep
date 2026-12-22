@@ -317,7 +317,7 @@ function setSupports(p, data) {
   p.sup = new THREE.InstancedMesh(S.supGeo, S.sel === p.id ? supMatSel : supMat, Math.max(1, s.length));
   p.sup.count = s.length;
   const m = new THREE.Matrix4();
-  s.forEach((q, i) => { const zb = q[3] || 0; m.makeScale(1, 1, q[2] - zb); m.setPosition(q[0], q[1], zb); p.sup.setMatrixAt(i, m); });
+  s.forEach((q, i) => { const zb = q[4] || 0; m.makeScale(1, 1, q[2] - zb); m.setPosition(q[0], q[1], zb); p.sup.setMatrixAt(i, m); });
   p.sup.instanceMatrix.needsUpdate = true;
   p.sup.computeBoundingSphere();
   p.sup.userData = { part: p.id };

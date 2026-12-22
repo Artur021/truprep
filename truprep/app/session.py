@@ -28,7 +28,7 @@ from ..layout import LayoutRecipe, Placed, footprint, layout, orient, place_more
 from ..pipeline import _slice_chunk
 from ..slicer import PartSlices, Recipe, build_wza
 from ..supports_gen import (GenSupport, Rib, SupportRecipe, _point_ok, generate, generate_ribs,
-                            layer_rings, point_ok_3d)
+                            layer_rings, fit_3d)
 from .. import __version__ as VERSION
 
 FLAT_DEG = 15.0          # «плоские» места: грань смотрит вниз почти горизонтально
@@ -183,7 +183,7 @@ class Session:
     @staticmethod
     def _number(p: Part, k: int):
         p.id = k
-        p.supports = [GenSupport(k, g.x, g.y, g.z_top, g.z_base) for g in p.supports]
+        p.supports = [g.moved(k, g.x, g.y) for g in p.supports]
         p.ribs = [Rib(k, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1) for r in p.ribs]
         if p.place:
             p.place = Placed(k, p.place.angle, p.place.dx, p.place.dy)
@@ -310,7 +310,9 @@ class Session:
             "tilt": p.tilt, "bounds": b.round(3).tolist(),
             "edited": sorted(map(tuple, np.round(p.auto_supports, 4).tolist())) !=
                       sorted((round(g.x, 4), round(g.y, 4)) for g in p.supports),
-            "supports": [[round(g.x, 4), round(g.y, 4), round(g.z_top, 4), round(g.z_base, 4)] for g in p.supports],
+            "supports": [[round(g.x, 4), round(g.y, 4), round(g.z_top, 4), round(g.z_base, 4),
+                          # до какой высоты рисовать трубку: у «внутренней» низ уходит в наклонное дно
+                          round(g.z_base - min(0.6, g.grad * self.sup.d_bottom / 2), 4) if g.inner else 0] for g in p.supports],
             "ribs": [[round(v, 4) for v in (r.x0, r.y0, r.z0, r.x1, r.y1, r.z1)] for r in p.ribs],
         }
 
@@ -336,7 +338,7 @@ class Session:
         p.fp = footprint(p.mesh, p.supports, p.ribs, self.lay.cell, self.sup)
 
     def _rebuild_ribs(self, p: Part):
-        ss = [GenSupport(p.id, g.x, g.y, g.z_top, g.z_base) for g in p.supports]
+        ss = [g.moved(p.id, g.x, g.y) for g in p.supports]
         p.supports = ss
         p.ribs = generate_ribs(ss, p.mesh, self.sup)
         p.ribs_dirty = False
@@ -391,7 +393,7 @@ class Session:
 
     # --- опоры
     def _spot(self, p: Part, x: float, y: float, ignore: int | None = None, search: float = 0.3, z=None):
-        """Годная точка для опоры рядом с (x, y) в координатах детали: (x, y, z_top, z_base) или текст причины.
+        """Годная опора рядом с (x, y) в координатах детали (GenSupport) или текст причины, почему нельзя.
 
         z — высота точки, куда щёлкнул техник (в 3D-виде). Без z опора ищется снизу, как у автоматики;
         с z можно поставить опору и туда, где снизу её закрывает сама деталь («внутренняя» опора)."""
@@ -400,21 +402,21 @@ class Session:
             if rr > search + 1e-9:
                 break
             cands += [(x + rr * math.cos(a), y + rr * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 12, endpoint=False)]
-        reason = "Сюда опору поставить нельзя: здесь нет нависания или трубка заденет деталь"
+        reason = None                                  # причина для самой точки щелчка, а не для соседних
         for cx, cy in cands:
             if z is None:
                 zt = _point_ok(p.mesh, cx, cy, self.sup)
-                res = None if zt is None else (zt, 0.0)
+                g = (GenSupport(p.id, cx, cy, zt) if zt is not None
+                     else "Сюда опору поставить нельзя: здесь нет нависания или трубка заденет деталь")
             else:
-                res = point_ok_3d(p.mesh, cx, cy, float(z), self.sup)
-            if res is None:
-                continue
-            near = min((math.hypot(g.x - cx, g.y - cy) for k, g in enumerate(p.supports)
-                        if k != ignore and abs(g.z_top - res[0]) < 1.0), default=9)
-            if near < self.sup.d_bottom + 0.05:
-                reason = f"Слишком близко к соседней опоре ({near:.2f} мм)"
-                continue
-            return cx, cy, res[0], res[1]
+                g = fit_3d(p.mesh, cx, cy, float(z), self.sup, p.id)
+            if not isinstance(g, str):
+                near = min((math.hypot(q.x - cx, q.y - cy) for k, q in enumerate(p.supports)
+                            if k != ignore and abs(q.z_top - g.z_top) < 1.0), default=9)
+                if near >= self.sup.d_bottom + 0.05:
+                    return g
+                g = f"Слишком близко к соседней опоре ({near:.2f} мм)"
+            reason = reason or g
         return reason
 
     def probe(self, pid, X, Y, ignore=None, z=None) -> dict:
@@ -425,7 +427,7 @@ class Session:
             r = self._spot(p, x, y, None if ignore is None else int(ignore), search=0.0, z=z)
             if isinstance(r, str):
                 return {"ok": False, "message": r}
-            return {"ok": True, "z": r[2], "z_base": r[3]}
+            return {"ok": True, "z": r.z_top, "z_base": r.z_base}
 
     def add_support(self, pid, X, Y, ribs_now: bool = True, z=None) -> dict:
         with self.lock:
@@ -434,8 +436,8 @@ class Session:
             if isinstance(r, str):
                 return {"ok": False, "message": r}
             self._push_undo(p)
-            x, y, z, zb = r
-            p.supports.append(GenSupport(p.id, x, y, z, zb))
+            x, y, z, zb = r.x, r.y, r.z_top, r.z_base
+            p.supports.append(r)
             self._supports_changed(p, ribs_now)
             self._edit("add_support", p, x=round(x, 3), y=round(y, 3), z=round(z, 3), z_base=round(zb, 3),
                        auto_nearest=round(self._nearest_auto(p, x, y), 3))
@@ -463,8 +465,8 @@ class Session:
                 return {"ok": False, "message": r}
             self._push_undo(p)
             old = p.supports[idx]
-            x, y, z, zb = r
-            p.supports[idx] = GenSupport(p.id, x, y, z, zb)
+            x, y, z, zb = r.x, r.y, r.z_top, r.z_base
+            p.supports[idx] = r
             self._supports_changed(p, ribs_now)
             self._edit("move_support", p, frm=[round(old.x, 3), round(old.y, 3), round(old.z_top, 3)],
                        to=[round(x, 3), round(y, 3), round(z, 3)], z_base=round(zb, 3),
@@ -679,7 +681,7 @@ class Session:
                 m.apply_transform(M)
                 meshes.append(m)
                 for g in p.supports:
-                    sups.append(GenSupport(k, *p.to_platform(g.x, g.y), g.z_top, g.z_base))
+                    sups.append(g.moved(k, *p.to_platform(g.x, g.y), p.place.angle))
                 for r in p.ribs:
                     a, b = p.to_platform(r.x0, r.y0), p.to_platform(r.x1, r.y1)
                     ribs.append(Rib(k, a[0], a[1], r.z0, b[0], b[1], r.z1))

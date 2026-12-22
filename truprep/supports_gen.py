@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from shapely.geometry import Point, Polygon
@@ -47,7 +47,9 @@ class SupportRecipe:
     hole_edge: float = 0.2         # центр опоры от края отверстия, мм (у техника 0,1–0,25)
     hole_step: float = 1.6         # шаг опор по венчику, мм; число опор = длина / шаг
     hole_n: tuple = (3, 5)         # не меньше и не больше опор на отверстие
-    inner_embed: float = 0.1       # «внутренняя» опора начинается на столько ниже поверхности детали, мм
+    inner_embed: float = 0.1       # низ «внутренней» опоры врастает в деталь на столько, мм
+    inner_max_tilt: float = 70.0   # круче такого дна опору не ставим, °
+    inner_floor: float = 0.8       # какая доля основания опоры должна стоять на дне
     inner_min_h: float = 0.3       # «внутренняя» опора не короче, мм
     min_dist: float = 1.2          # опоры не ближе этого друг к другу, мм (CAMbridge Distance2PreStrand)
     # рёбра жёсткости (CAMbridge «Projections»): крест из двух наклонных стоек
@@ -76,6 +78,10 @@ class GenSupport:
     y: float
     z_top: float          # высота точки касания, мм
     z_base: float = 0.0   # откуда растёт: 0 — с платформы, иначе с поверхности детали («внутренняя» опора)
+    # низ «внутренней» опоры срезан по форме дна: плоскость z = z_base − drop + gx·(x−x0) + gy·(y−y0)
+    gx: float = 0.0
+    gy: float = 0.0
+    drop: float = 0.1     # на сколько плоскость среза ниже дна в центре (низ врастает в деталь), мм
 
     @property
     def inner(self) -> bool:
@@ -85,6 +91,15 @@ class GenSupport:
         h = self.z_top - self.z_base
         f = min(max((z - self.z_base) / h, 0.0), 1.0) if h > 0 else 1.0
         return r.d_bottom + (r.d_top - r.d_bottom) * f
+
+    @property
+    def grad(self) -> float:
+        return math.hypot(self.gx, self.gy)
+
+    def moved(self, part: int, x: float, y: float, angle: float = 0.0) -> "GenSupport":
+        """Та же опора на другом месте; при повороте детали наклон среза поворачивается вместе с ней."""
+        c, s = math.cos(angle), math.sin(angle)
+        return replace(self, part=part, x=x, y=y, gx=c * self.gx - s * self.gy, gy=s * self.gx + c * self.gy)
 
 
 def _overhang_region(mesh, r: SupportRecipe):
@@ -303,6 +318,28 @@ def _rib_square(cx, cy, ux, uy, a):
                      [cx + h * (ux + vx), cy + h * (uy + vy)]], dtype=np.float32)
 
 
+def _cut_base(q: np.ndarray, s: GenSupport, z: float, inset: float):
+    """Часть контура трубки, которая на высоте z уже выше дна (отсечение прямой). None — ещё целиком в детали."""
+    h = z - (s.z_base - s.drop + s.gx * (q[:, 0] - s.x) + s.gy * (q[:, 1] - s.y)) - inset * s.grad
+    if h.min() >= 0:
+        return q
+    if h.max() <= 0:
+        return None
+    pts = []
+    for k in range(len(q) - 1):
+        a, b, ha, hb = q[k], q[k + 1], h[k], h[k + 1]
+        if ha >= 0:
+            pts.append(a)
+        if (ha >= 0) != (hb >= 0):
+            pts.append(a + (b - a) * (ha / (ha - hb)))
+    if len(pts) < 3:
+        return None
+    pts = np.array(pts + pts[:1], dtype=np.float32)
+    x, y = pts[:, 0] - s.x, pts[:, 1] - s.y
+    area = 0.5 * abs(float(np.sum(x[:-1] * y[1:] - x[1:] * y[:-1])))
+    return pts if area > 0.01 else None
+
+
 def layer_rings(sups: list[GenSupport], n_layers: int, t: float, r: SupportRecipe = SupportRecipe(),
                 ribs: list[Rib] | None = None):
     """Контуры трубок по слоям: {слой: {деталь: [кольца]}}, наружное и внутреннее,
@@ -332,14 +369,19 @@ def layer_rings(sups: list[GenSupport], n_layers: int, t: float, r: SupportRecip
             out.setdefault(li, {}).setdefault(rb.part, []).append(_rib_square(cx, cy, ux, uy, r.rib_size))
     for s in sups:
         last = min(n_layers - 1, int(s.z_top / t) - 1)
-        first = max(0, int((s.z_base - r.inner_embed) / t)) if s.inner else 0
+        low = s.z_base - s.drop - s.grad * r.d_bottom / 2
+        first = max(0, int(low / t)) if s.inner else 0
         for li in range(first, last + 1):
             z = (li + 0.5) * t
             d = s.outer_d(z, r)
-            rings = out.setdefault(li, {}).setdefault(s.part, [])
-            rings.append(ring(s.x, s.y, d))
+            shapes = [ring(s.x, s.y, d)]
             if d - 2 * r.wall > 0.05:
-                rings.append(ring(s.x, s.y, d - 2 * r.wall))
+                shapes.append(ring(s.x, s.y, d - 2 * r.wall))
+            if s.inner:
+                shapes = [_cut_base(q, s, z, k * r.wall) for k, q in enumerate(shapes)]
+            shapes = [q for q in shapes if q is not None]
+            if shapes:
+                out.setdefault(li, {}).setdefault(s.part, []).extend(shapes)
     return out
 
 
@@ -613,32 +655,73 @@ def _fill_triangles(img, tri, value, shift: int = 0):
         cv2.fillConvexPoly(img, t, value, lineType=cv2.LINE_8, shift=shift)
 
 
-def point_ok_3d(mesh, x: float, y: float, z: float, r: SupportRecipe):
+def fit_3d(mesh, x: float, y: float, z: float, r: SupportRecipe, part: int = 0) -> GenSupport | str:
     """Опора в точку (x, y) на поверхности детали на высоте ~z (щелчок техника в 3D).
 
-    Возвращает (z_top, z_base) или None. Под точкой ищется, во что упрётся
-    трубка: если вниз до платформы ничего нет — обычная опора (z_base = 0),
-    если внизу деталь — «внутренняя» опора с поверхности детали.
+    Возвращает опору или текст, почему нельзя. Если под точкой до платформы
+    пусто — обычная опора; если внизу сама деталь — «внутренняя»: стоит на дне,
+    низ срезан по его наклону и врастает в деталь.
     """
-    up = np.array([[0.0, 0.0, 1.0]])
-    # 1) сама точка касания: луч вверх чуть снизу должен попасть в нависающую грань рядом с z
-    locs, _, tri = mesh.ray.intersects_location(np.array([[x, y, z - 0.25]]), up, multiple_hits=False)
-    if len(locs) == 0 or abs(locs[0, 2] - z) > 0.3:
-        return None
-    nz = mesh.face_normals[tri[0], 2]
-    if nz >= -math.cos(math.radians(r.overhang_deg)):
-        return None
-    z_top = float(locs[0, 2])
+    up, down = np.array([[0.0, 0.0, 1.0]]), np.array([[0.0, 0.0, -1.0]])
+    # 1) точка касания: луч вверх чуть снизу должен попасть в нависающую грань рядом с z
+    none = "Здесь нет нависания: опора ставится под поверхность, которая смотрит вниз"
+    locs, _, tri = mesh.ray.intersects_location(np.array([[x, y, z - 0.3]]), up, multiple_hits=True)
+    facing = mesh.face_normals[tri, 2] < -math.cos(math.radians(r.overhang_deg)) if len(tri) else np.zeros(0, bool)
+    near = np.where(facing & (np.abs(locs[:, 2] - z) <= 0.3))[0] if len(tri) else []
+    if not len(near):
+        return none
+    k = near[np.argmin(np.abs(locs[near, 2] - z))]
+    nz, z_top = mesh.face_normals[tri[k], 2], float(locs[k, 2])
     # 2) что под ней
-    dn, _, tri2 = mesh.ray.intersects_location(np.array([[x, y, z_top - 0.02]]), np.array([[0.0, 0.0, -1.0]]),
-                                               multiple_hits=False)
-    z_base = float(dn[0, 2]) if len(dn) else 0.0
-    if z_base <= 0:
-        z_base = 0.0
+    dn, _, dt = mesh.ray.intersects_location(np.array([[x, y, z_top - 0.02]]), down, multiple_hits=False)
+    if not len(dn) or dn[0, 2] <= 0:
         if z_top < r.min_height:
-            return None
-    elif z_top - z_base < r.inner_min_h:
-        return None
-    if not _clear(mesh, x, y, z_top, nz, r, z_start=z_base + 0.02 if z_base else -1.0):
-        return None
-    return z_top, z_base
+            return "Слишком низко над платформой"
+        return (GenSupport(part, x, y, z_top) if _clear(mesh, x, y, z_top, nz, r)
+                else "Трубка заденет деталь ниже этого места")
+    z_base = float(dn[0, 2])
+    gap = z_top - z_base
+    if gap < r.inner_min_h:
+        return f"Слишком узко: просвет {gap:.2f} мм, нужно от {r.inner_min_h} мм"
+    # 3) форма дна под трубкой: точки по её основанию, у каждой — высота дна и толщина стенки под ним
+    rad = r.d_bottom / 2
+    rr = np.repeat([rad * 0.5, rad], [6, 12])
+    aa = np.concatenate([np.linspace(0, 2 * np.pi, 6, endpoint=False), np.linspace(0, 2 * np.pi, 12, endpoint=False)])
+    dx, dy = np.append(rr * np.cos(aa), 0.0), np.append(rr * np.sin(aa), 0.0)
+    o = np.column_stack([x + dx, y + dy, np.full(len(dx), z_top - 0.02)])
+    hit, ri, ht = mesh.ray.intersects_location(o, np.repeat(down, len(o), 0), multiple_hits=True)
+    hn = mesh.face_normals[ht, 2]
+    A, F, thick = [], [], []
+    for k in range(len(o)):
+        m = ri == k
+        zs, ns = hit[m, 2], hn[m]
+        floor = zs[(ns > 0.1) & (np.abs(zs - z_base) < 1.2)]
+        if not len(floor):
+            continue
+        f = floor[np.argmin(np.abs(floor - z_base))]
+        under = zs[(ns < 0) & (zs < f)]
+        A.append((dx[k], dy[k], 1.0)); F.append(f); thick.append(f - under.max() if len(under) else f)
+    if len(F) < r.inner_floor * len(o):
+        return "Опоре не на что встать: дно под ней слишком узкое"
+    A, F, thick = np.array(A), np.array(F), np.array(thick)
+    gx, gy, c = np.linalg.lstsq(A, F, rcond=None)[0]
+    if math.degrees(math.atan(math.hypot(gx, gy))) > r.inner_max_tilt:
+        return "Дно под опорой слишком крутое"
+    # плоскость среза: под дном во всех точках, но не насквозь через тонкую стенку
+    plane = A @ [gx, gy, 0.0] + z_base
+    drop = r.inner_embed + max(0.0, float((plane - F).max()))
+    drop = min(drop, float((plane - (F - thick)).min()) - 0.05)
+    if drop < 0.02:
+        return "Дно под опорой слишком тонкое или с уступом"
+    # 4) боковые стенки: трубка не должна в них врезаться (пол и потолок не считаем)
+    n = 12
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    side = np.column_stack([np.cos(ang), np.sin(ang), np.zeros(n)])
+    hs = np.repeat(z_base + gap * np.array([0.3, 0.55, 0.8]), n)
+    o = np.column_stack([np.full(len(hs), x), np.full(len(hs), y), hs])
+    hit, ri, ht = mesh.ray.intersects_location(o, np.tile(side, (3, 1)), multiple_hits=False)
+    if len(hit):
+        dist = np.hypot(hit[:, 0] - x, hit[:, 1] - y)
+        if np.any((dist < r.d_top / 2 + 0.05) & (np.abs(mesh.face_normals[ht, 2]) < 0.35)):
+            return "Слишком близко к боковой стенке"
+    return GenSupport(part, x, y, z_top, z_base, float(gx), float(gy), float(drop))

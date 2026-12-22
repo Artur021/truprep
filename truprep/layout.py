@@ -316,7 +316,7 @@ def move_supports(sups: list[GenSupport], ribs: list[Rib], p: Placed, part: int)
     def tr(x, y):
         return c * x - s * y + p.dx, s * x + c * y + p.dy
 
-    ns = [GenSupport(part, *tr(g.x, g.y), g.z_top, g.z_base) for g in sups]
+    ns = [g.moved(part, *tr(g.x, g.y), p.angle) for g in sups]
     nr = []
     for rb in ribs:
         a, b = tr(rb.x0, rb.y0), tr(rb.x1, rb.y1)
