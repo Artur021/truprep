@@ -133,6 +133,11 @@ class Handler(BaseHTTPRequestHandler):
             if act == "load":
                 s.load(b["files"])
                 return self._json({"ok": True})
+            if act == "add":
+                s.add(b["files"])
+                return self._json({"ok": True})
+            if act == "clear":
+                return self._json(s.clear())
             if act == "autolayout":
                 s.auto_layout()
                 return self._json({"ok": True})

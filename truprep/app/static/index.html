@@ -30,11 +30,11 @@
       <label class="chk"><input type="checkbox" id="all"> все STL</label>
       <span id="picked" class="muted"></span>
     </div>
-    <button id="calc" class="primary">Рассчитать платформу</button>
+    <button id="calc" class="primary" title="Добавить отмеченные детали на платформу. Можно сменить папку и добавить ещё">В работу</button>
   </section>
 
   <section id="platform" hidden>
-    <h2>2. Платформа</h2>
+    <h2 id="plate-title">2. Платформа</h2>
     <ul id="parts" class="list parts"></ul>
     <div id="sel" class="sel" hidden>
       <div class="sel-name" id="sel-name"></div>
@@ -58,7 +58,10 @@
       </div>
       <div class="hint">Двигать: тянуть мышью в режиме «Выбор» или стрелки (Shift — по 5 мм). Крутить: режим «Поворот».</div>
     </div>
-    <button id="relayout">Разложить заново</button>
+    <div class="btns">
+      <button id="relayout">Разложить заново</button>
+      <button id="newplate" title="Убрать все детали и начать новую платформу">Новая платформа</button>
+    </div>
     <div id="problems"></div>
   </section>
 
@@ -66,7 +69,6 @@
     <h2>3. Сохранить</h2>
     <input id="out" spellcheck="false">
     <button id="build" class="primary">Сохранить WZA</button>
-    <div class="warn">Тестовая версия. Файл не отправлять на принтер, пока не прошла тестовая печать.</div>
     <button id="openout" hidden>Открыть папку</button>
   </section>
 
@@ -123,13 +125,14 @@
   <div id="suphelp" hidden>
     Навести на точку — подсветка · ЛКМ тянуть — перенести · ЛКМ + ПКМ или Delete — удалить ·
     клик по детали — новая опора (можно и «внутри»: поверните вид, щёлкните по нужному месту — опора встанет на деталь, фиолетовая) ·
-    ПКМ по пустому месту — вращать, Shift + ПКМ или средняя — двигать вид · колесо — зум · Ctrl+Z — отменить
+    ПКМ — вращать, Shift + ПКМ или средняя — двигать вид · колесо — зум · Ctrl+Z — отменить
   </div>
   <div id="rothelp" hidden>
     Щёлкните деталь, тяните цветное кольцо: красное — X, зелёное — Y, синее — Z. Шаг 5°, с Shift — 1°, с Ctrl — свободно.
     Поворот вокруг X и Y пересчитывает опоры детали.
   </div>
-  <div id="empty">Выберите STL слева и нажмите «Рассчитать платформу»</div>
+  <div id="empty">Отметьте STL слева и нажмите «В работу»</div>
+  <div id="ask" hidden><div class="ask-box"><div id="ask-text"></div><div id="ask-btns"></div></div></div>
   <div id="toast"></div>
   <div id="edits"></div>
 </main>

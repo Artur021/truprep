@@ -210,7 +210,31 @@ def _layout_star(a):
     return res
 
 
-def _layout_one(prints, r: LayoutRecipe, mode: str, arg) -> LayoutResult:
+def place_more(prints, fixed, r: LayoutRecipe = LayoutRecipe(), workers: int | None = None) -> LayoutResult:
+    """Доложить новые детали в свободное место, не двигая тех, что уже лежат.
+
+    prints — отпечатки новых деталей, fixed — [(отпечаток, Placed), …] уже лежащих.
+    Индексы в ответе — по prints.
+    """
+    best = _layout_one(prints, r, "radius", None, fixed)
+    best.strategy = "add radius"
+    if best.failed:
+        dirs = [(math.cos(t), math.sin(t)) for t in np.radians(np.arange(0, 360, r.gravity_step))]
+        jobs = [(prints, r, "center", None, fixed)] + [(prints, r, "gravity", d, fixed) for d in dirs]
+        if workers == 1:
+            results = [_layout_star(j) for j in jobs]
+        else:
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                results = list(ex.map(_layout_star, jobs))
+        for j, res in zip(jobs, results):
+            res.strategy = f"add {j[2]}"
+            if (len(res.failed), res.radius) < (len(best.failed), best.radius):
+                best = res
+    return best
+
+
+def _layout_one(prints, r: LayoutRecipe, mode: str, arg, fixed=()) -> LayoutResult:
     cell = r.cell
     R = r.plate_d / 2 - r.margin
     n = int(math.ceil(2 * R / cell)) + 3
@@ -224,7 +248,14 @@ def _layout_one(prints, r: LayoutRecipe, mode: str, arg) -> LayoutResult:
 
     order = sorted(range(len(prints)), key=lambda i: -int(prints[i][0].sum()))
     res = LayoutResult()
-    for rank, i in enumerate(order):
+    for (img, x0, y0), pl in fixed:              # уже лежащие детали: занять их место (округление как в проверке)
+        m, mx0, my0 = _rotate_mask(img, x0, y0, pl.angle, cell)
+        vv, uu = np.nonzero(m)
+        vv = vv + int(round((my0 + pl.dy - origin) / cell))
+        uu = uu + int(round((mx0 + pl.dx - origin) / cell))
+        ok = (vv >= 0) & (vv < n) & (uu >= 0) & (uu < n)
+        occ[vv[ok], uu[ok]] = 1
+    for rank, i in enumerate(order, start=1 if len(fixed) else 0):
         img, x0, y0 = prints[i]
         best = None
         for k in range(int(round(360 / r.angle_step))):

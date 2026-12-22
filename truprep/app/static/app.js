@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
-import { TrackballControls } from './vendor/TrackballControls.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from './vendor/three-mesh-bvh.module.js';
 
 // быстрый поиск точки на детали под курсором (нужен для опор «внутри»)
@@ -44,36 +43,95 @@ const persp = new THREE.PerspectiveCamera(35, 1, 0.5, 3000);
 const ortho = new THREE.OrthographicCamera(-ORTHO_H, ORTHO_H, ORTHO_H, -ORTHO_H, -3000, 3000);
 let camera = ortho;
 camera.add(sun); scene.add(persp); scene.add(ortho);
-// Два вида управления камерой: на платформе — OrbitControls (вид не вращается в «Выборе»),
-// в правке опор — TrackballControls: деталь крутится свободно во все стороны, без упора в полюсах.
+// Два вида управления камерой: на платформе — OrbitControls (в «Выборе» вид не вращается),
+// в правке опор — free: деталь крутится свободно во все стороны вокруг осей экрана, без упора в полюсах.
 const orbit = new OrbitControls(camera, canvas);
 orbit.enableDamping = true; orbit.dampingFactor = 0.15; orbit.zoomToCursor = true;
-const track = new TrackballControls(camera, canvas);
-track.enabled = false; track.keys = [null, null, null];          // A/S/D заняты нашими клавишами
-track.rotateSpeed = 3.0; track.zoomSpeed = 1.5; track.panSpeed = 0.9; track.staticMoving = true;
+const free = {
+  enabled: false, target: new THREE.Vector3(), drag: null, pivot: new THREE.Vector3(),
+  axes() {
+    const q = camera.quaternion;
+    return { right: new THREE.Vector3(1, 0, 0).applyQuaternion(q), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q), fwd: new THREE.Vector3(0, 0, -1).applyQuaternion(q) };
+  },
+  // посмотреть на цель и запомнить настоящий «верх» экрана (он всегда поперёк взгляда)
+  look() {
+    camera.lookAt(this.target);
+    camera.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.updateMatrixWorld();
+  },
+  update() {},                                       // инерции нет: всё происходит сразу по движению мыши
+  // вокруг чего крутить: точка в центре экрана на глубине детали, но не дальше её габаритов
+  pickPivot() {
+    const box = SE.p ? new THREE.Box3().setFromObject(SE.p.mesh) : null;
+    if (!box) { this.pivot.copy(this.target); return; }
+    const { fwd } = this.axes(), c = box.getCenter(new THREE.Vector3());
+    const t = c.sub(camera.position).dot(fwd);
+    box.clampPoint(camera.position.clone().addScaledVector(fwd, t), this.pivot);
+  },
+  rotate(dx, dy) {                                   // пиксели; деталь поворачивается вслед за мышью
+    const len = Math.hypot(dx, dy); if (!len) return;
+    const { right, up } = this.axes();
+    const axis = up.multiplyScalar(dx).addScaledVector(right, dy).normalize();
+    const q = new THREE.Quaternion().setFromAxisAngle(axis, -len * 2 * Math.PI / canvas.clientHeight);
+    camera.position.sub(this.pivot).applyQuaternion(q).add(this.pivot);
+    this.target.sub(this.pivot).applyQuaternion(q).add(this.pivot);
+    camera.quaternion.premultiply(q).normalize();
+    camera.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.updateMatrixWorld();
+  },
+  shift(mx, my) {                                    // сдвинуть камеру на mx вправо и my вверх, мм
+    const { right, up } = this.axes();
+    const d = right.multiplyScalar(mx).addScaledVector(up, my);
+    camera.position.add(d); this.target.add(d); camera.updateMatrixWorld();
+  },
+  zoom(f, ev) {                                      // точка под курсором остаётся под курсором
+    const r = canvas.getBoundingClientRect(), k = pxPerMM();
+    if (camera === ortho) f = THREE.MathUtils.clamp(camera.zoom * f, 0.3, 150) / camera.zoom;
+    const cx = (ev.clientX - r.left - r.width / 2) / k, cy = -(ev.clientY - r.top - r.height / 2) / k;
+    this.shift(cx * (1 - 1 / f), cy * (1 - 1 / f));
+    if (camera === ortho) { camera.zoom *= f; camera.updateProjectionMatrix(); }
+    else camera.position.sub(this.target).multiplyScalar(1 / f).add(this.target);
+    camera.updateMatrixWorld();
+  },
+};
+canvas.addEventListener('pointerdown', (ev) => {
+  if (!free.enabled || free.drag || (ev.button !== 2 && ev.button !== 1)) return;
+  free.pickPivot();
+  free.drag = { id: ev.pointerId, pan: ev.button === 1 || ev.shiftKey, x: ev.clientX, y: ev.clientY };
+  canvas.setPointerCapture(ev.pointerId); canvas.style.cursor = free.drag.pan ? 'move' : 'grabbing';
+  SE.hideMarks();
+});
+canvas.addEventListener('pointermove', (ev) => {
+  const d = free.drag; if (!d || d.id !== ev.pointerId) return;
+  const dx = ev.clientX - d.x, dy = ev.clientY - d.y; d.x = ev.clientX; d.y = ev.clientY;
+  if (d.pan) { const k = pxPerMM(); free.shift(-dx / k, dy / k); } else free.rotate(dx, dy);
+});
+for (const e of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(e, () => { if (free.drag) { free.drag = null; canvas.style.cursor = 'default'; } });
+canvas.addEventListener('wheel', (ev) => {
+  if (!free.enabled) return;
+  ev.preventDefault();
+  const px = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaY;
+  free.zoom(Math.exp(-THREE.MathUtils.clamp(px, -400, 400) * 0.0015), ev);
+}, { passive: false });
+canvas.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });
 let controls = orbit;
 
-// ПКМ по пустому месту — вращать вид (с Shift — двигать), средняя — двигать, колесо — зум.
-// В режиме опор ЛКМ занята правкой, а ПКМ по детали ничего не делает (ЛКМ + ПКМ — удаление опоры).
 // «Выбор»: вид не вращается — ПКМ и средняя двигают, колесо — зум.
 // «Поворот»: ЛКМ/ПКМ по пустому месту вращают вид.
-// «Опоры»: свободное вращение (trackball) ПКМ по пустому месту, средняя — двигать, ЛКМ занята правкой.
+// «Опоры»: ПКМ — свободно вращать, Shift + ПКМ или средняя — двигать, ЛКМ занята правкой.
 function setControlsFor(mode) {
-  const want = mode === 'supports' ? track : orbit;
+  const want = mode === 'supports' ? free : orbit;
   if (want !== controls) {
     want.target.copy(controls.target);
-    controls.enabled = false;
-    if (want === orbit) { camera.up.set(0, 0, 1); }
-    want.object = camera; want.enabled = true;
+    controls.enabled = false; free.drag = null;
+    want.enabled = true;
     controls = want;
-    if (want === track) track.handleResize?.();
+    if (want === orbit) { camera.up.set(0, 0, 1); orbit.object = camera; } else free.look();
   }
-  if (mode === 'supports') {
-    track.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
-  } else if (mode === 'select') {
+  if (mode === 'select') {
     orbit.enableRotate = false;
     orbit.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
-  } else {
+  } else if (mode === 'rotate') {
     orbit.enableRotate = true;
     orbit.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE };
   }
@@ -108,7 +166,8 @@ function useCamera(next) {
   }
   next.updateProjectionMatrix();
   camera.remove(sun); next.add(sun);
-  camera = next; orbit.object = next; track.object = next; controls.update();
+  next.quaternion.copy(camera.quaternion);
+  camera = next; orbit.object = next; controls.update(); camera.updateMatrixWorld();
 }
 $('#t-persp').onchange = (e) => useCamera(e.target.checked ? persp : ortho);
 
@@ -125,7 +184,7 @@ function frame(center, size, dirArr) {
   } else {
     camera.position.copy(center).addScaledVector(dir, h / (2 * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2))));
   }
-  controls.update();
+  if (controls === free) free.look(); else controls.update();
 }
 const VIEWS = { iso: [0, -1, 0.8], top: [0, -0.0001, 1], bottom: [0, -0.0001, -1], front: [0, -1, 0.06] };
 function setView(v) {
@@ -293,29 +352,30 @@ async function replaceMesh(p) {
   if (S.sel === p.id) select(p.id);
 }
 
-async function loadScene(withMeshes) {
+async function addPart(d) {
+  const group = new THREE.Group(), mesh = await fetchMesh(d.id);
+  const p = { id: d.id, group, mesh, data: d };
+  group.add(mesh); S.parts.set(d.id, p); setSupports(p, d);
+  if (S.mode === 'supports') group.visible = false;       // в правке опор видна только текущая деталь
+  scene.add(group);
+}
+function dropParts() {
+  for (const p of S.parts.values()) { scene.remove(p.group); p.mesh.geometry.disposeBoundsTree?.(); p.mesh.geometry.dispose(); p.sup?.dispose(); p.rib?.geometry.dispose(); }
+  S.parts.clear(); S.sel = null; S.reviewed.clear();
+}
+// fresh = true — загрузить все детали заново; иначе обновить имеющиеся и дозагрузить только новые
+async function loadScene(fresh) {
   const sc = await api.get('/api/scene');
   S.scene = sc;
   $('#ver').textContent = sc.version;
-  if (!sc.parts.length) { renderSide(); return; }
-  if (!S.supGeo || withMeshes) { S.supGeo = supportGeometry(sc.tube); buildPlate(sc.plate); }
-  if (withMeshes) {
-    if (S.mode !== 'select') setMode('select');
-    for (const p of S.parts.values()) scene.remove(p.group);
-    S.parts.clear(); S.sel = null; S.reviewed.clear();
-    await Promise.all(sc.parts.map(async (d) => {
-      const group = new THREE.Group();
-      const mesh = await fetchMesh(d.id);
-      group.add(mesh); scene.add(group);
-      const p = { id: d.id, group, mesh, data: d };
-      S.parts.set(d.id, p);
-      setSupports(p, d);
-    }));
-    $('#empty').hidden = true;
-  } else {
-    for (const d of sc.parts) { const p = S.parts.get(d.id); if (p) setSupports(p, d); }
-  }
-  renderSide();
+  if (!S.supGeo) S.supGeo = supportGeometry(sc.tube);
+  if (!plateGroup) buildPlate(sc.plate);
+  if (fresh || sc.parts.length < S.parts.size) { if (S.mode !== 'select') setMode('select'); dropParts(); }
+  for (const d of sc.parts) { const p = S.parts.get(d.id); if (p) setSupports(p, d); }
+  await Promise.all(sc.parts.filter((d) => !S.parts.has(d.id)).map(addPart));
+  if (S.mode === 'supports') SE.newParts();
+  $('#empty').hidden = sc.parts.length > 0;
+  renderSide(); renderFiles();
 }
 
 // ответ сервера на правку: обновить деталь, при смене ориентации — перекачать сетку
@@ -345,8 +405,8 @@ function renderSide() {
   for (const d of sc.parts) {
     const li = document.createElement('li');
     li.className = (S.sel === d.id ? 'on ' : '') + (bad.has(d.id) ? 'bad' : '');
-    li.innerHTML = `<span class="nm"></span><span class="cnt">${d.supports.length} опор${S.reviewed.has(d.id) ? '<span class="ok" title="Опоры просмотрены">✓</span>' : ''}</span>`;
-    li.querySelector('.nm').textContent = d.name;
+    li.innerHTML = `<span class="nm"><span class="t"></span><small></small></span><span class="cnt">${d.supports.length} опор${S.reviewed.has(d.id) ? '<span class="ok" title="Опоры просмотрены">✓</span>' : ''}</span>`;
+    li.querySelector('.t').textContent = d.name; li.querySelector('small').textContent = d.folder; li.title = d.source;
     li.onclick = () => (S.mode === 'supports' ? SE.show(SE.order.indexOf(d.id)) : select(d.id));
     $('#parts').append(li);
   }
@@ -362,7 +422,8 @@ function renderSide() {
   }
   $('#edits').textContent = sc.edits ? `Правок техника: ${sc.edits} (сохранятся в edits.json)` : '';
   $('#undo').disabled = !sc.can_undo; $('#redo').disabled = !sc.can_redo;
-  if (sc.output) $('#openout').hidden = false;
+  $('#openout').hidden = !sc.output;
+  $('#plate-title').textContent = has ? `2. Платформа · ${sc.parts.length} дет.` : '2. Платформа';
 }
 function showStats(st, live) {
   if (!st) { $('#stats').innerHTML = ''; return; }
@@ -385,7 +446,7 @@ function select(id) {
 const F = { path: '', files: [], picked: new Set() };
 async function browse(path) {
   const r = await api.get('/api/browse?path=' + encodeURIComponent(path || ''));
-  F.path = r.path; F.parent = r.parent; F.files = r.files; F.picked = new Set(r.files.map((f) => f.name));
+  F.path = r.path; F.parent = r.parent; F.files = r.files; F.picked = new Set();
   $('#path').value = r.path;
   $('#dirs').innerHTML = '';
   for (const d of r.dirs) {
@@ -395,12 +456,15 @@ async function browse(path) {
   }
   renderFiles();
 }
+const fullPath = (name) => F.path.replace(/[\\/]$/, '') + (F.path.includes('\\') ? '\\' : '/') + name;
 function renderFiles() {
+  const onPlate = new Set((S.scene?.parts || []).map((d) => d.source));
   $('#stls').innerHTML = '';
   for (const f of F.files) {
     const li = document.createElement('li');
     li.innerHTML = `<input type="checkbox"><span class="nm"></span><span class="meta">${f.mtime} · ${(f.size / 1e6).toFixed(1)} МБ</span>`;
     li.querySelector('.nm').textContent = f.name; li.title = f.name;
+    if (onPlate.has(fullPath(f.name))) { li.classList.add('used'); li.querySelector('.meta').textContent = 'на платформе'; }
     const cb = li.querySelector('input'); cb.checked = F.picked.has(f.name);
     cb.onclick = (e) => e.stopPropagation();
     cb.onchange = () => { cb.checked ? F.picked.add(f.name) : F.picked.delete(f.name); countPicked(); };
@@ -412,31 +476,75 @@ function renderFiles() {
 function countPicked() {
   $('#picked').textContent = F.files.length ? `выбрано ${F.picked.size} из ${F.files.length}` : 'в папке нет STL';
   $('#all').checked = F.files.length > 0 && F.picked.size === F.files.length;
-  $('#calc').disabled = F.picked.size === 0;
+  $('#calc').disabled = F.picked.size === 0 || S.locked;
+  $('#calc').textContent = F.picked.size ? `В работу (${F.picked.size})` : 'В работу';
 }
 $('#all').onchange = (e) => { F.picked = new Set(e.target.checked ? F.files.map((f) => f.name) : []); renderFiles(); };
 $('#up').onclick = () => F.parent !== undefined && browse(F.parent);
 $('#go').onclick = () => browse($('#path').value);
 $('#path').onkeydown = (e) => { if (e.key === 'Enter') browse($('#path').value); };
+// вопрос с кнопками: ask('текст', [['Подпись', значение], …]) → значение или null, если закрыли
+function ask(text, buttons) {
+  return new Promise((done) => {
+    const box = $('#ask'); $('#ask-text').textContent = text; $('#ask-btns').innerHTML = '';
+    const close = (v) => { box.hidden = true; window.removeEventListener('keydown', esc, true); done(v); };
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
+    buttons.concat([['Отмена', null]]).forEach(([label, val], i) => {
+      const b = document.createElement('button'); b.textContent = label; if (i === 0) b.className = 'primary-s';
+      b.onclick = () => close(val); $('#ask-btns').append(b);
+    });
+    box.hidden = false; window.addEventListener('keydown', esc, true); $('#ask-btns button').focus();
+  });
+}
+async function newPlatform() {
+  const r = await api.post('/api/clear'); if (!r.ok) { toast(r.message); return false; }
+  $('#out').value = (await api.get('/api/defaults')).output;     // новая папка, чтобы не затереть прошлую платформу
+  await loadScene(true);
+  return true;
+}
+$('#newplate').onclick = async () => {
+  if (!S.scene.saved && await ask('Платформа не сохранена. Убрать с неё все детали и начать новую?', [['Начать новую', 1]]) !== 1) return;
+  await newPlatform();
+};
+// «В работу»: отмеченные файлы добавляются к тем, что уже на платформе; папку потом можно сменить и добавить ещё
 $('#calc').onclick = async () => {
-  const sep = F.path.includes('\\') ? '\\' : '/';
-  const files = F.files.filter((f) => F.picked.has(f.name)).map((f) => F.path.replace(/[\\/]$/, '') + sep + f.name);
-  const r = await api.post('/api/load', { files });
+  let files = F.files.filter((f) => F.picked.has(f.name)).map((f) => fullPath(f.name));
+  if (S.scene?.parts.length && S.scene.saved) {
+    const a = await ask('Эта платформа уже сохранена. Куда добавить детали?', [['На новую платформу', 'new'], ['К этой', 'add']]);
+    if (!a || (a === 'new' && !(await newPlatform()))) return;
+  }
+  const have = new Set((S.scene?.parts || []).map((d) => d.source));
+  const dup = files.filter((f) => have.has(f));
+  if (dup.length) {
+    const a = await ask(`Уже на платформе: ${dup.map((f) => f.split(/[\\/]/).pop()).join(', ')}. Добавить ещё одну копию?`, [['Добавить копию', 'copy'], ...(dup.length < files.length ? [['Только остальные', 'rest']] : [])]);
+    if (!a) return;
+    if (a === 'rest') files = files.filter((f) => !have.has(f));
+  }
+  if (!S.scene?.parts.length) $('#out').value = (await api.get('/api/defaults')).output;
+  const r = await api.post('/api/add', { files });
   if (!r.ok) return toast(r.message);
-  S.pendingMeshes = true; poll();
+  F.picked.clear(); renderFiles(); poll();
 };
 
 // ================================================================== статус
 async function poll() {
+  clearTimeout(S.pollTimer);
   const s = await api.get('/api/status');
   $('#stage').textContent = s.stage || '';
   $('#barfill').style.width = `${Math.round((s.progress || 0) * 100)}%`;
   $('#msg').textContent = s.error || s.message || '';
   $('#msg').className = s.error ? 'err' : '';
-  $$('#calc, #build, #relayout').forEach((b) => (b.disabled = s.busy));
-  if (s.busy) { setTimeout(poll, 400); return; }
-  if (S.pendingMeshes && !s.error) { S.pendingMeshes = false; await loadScene(true); setView('top'); }
-  else if (S.pendingScene) { S.pendingScene = false; await loadScene(false); }
+  S.locked = s.busy && !s.adding;                    // пока детали добавляются, можно ставить в очередь ещё
+  $$('#build, #relayout, #newplate').forEach((b) => (b.disabled = s.busy));
+  countPicked();
+  const hands = drag || SE.st || RG.st;               // не дёргать сцену, пока техник что-то тянет
+  if (s.rev !== S.rev && !hands) {
+    const first = !S.parts.size; S.rev = s.rev;
+    await loadScene(false);
+    if (first && S.mode === 'select') setView('top');
+  }
+  clearTimeout(S.pollTimer);
+  if (s.busy || s.rev !== S.rev) S.pollTimer = setTimeout(poll, 400);
 }
 
 // ================================================================== кнопки детали
@@ -463,7 +571,7 @@ async function confirmReset(id) {
   const d = S.scene.parts.find((q) => q.id === id);
   return !d || !d.edited || confirm('У этой детали есть ручные правки опор. После поворота опоры будут расставлены заново, правки пропадут (Ctrl+Z вернёт). Продолжить?');
 }
-$('#relayout').onclick = async () => { const r = await api.post('/api/autolayout'); if (!r.ok) return toast(r.message); S.pendingScene = true; poll(); };
+$('#relayout').onclick = async () => { const r = await api.post('/api/autolayout'); if (!r.ok) return toast(r.message); poll(); };
 $('#build').onclick = async () => { const r = await api.post('/api/build', { out: $('#out').value }); if (!r.ok) return toast(r.message); poll(); };
 $('#openout').onclick = () => api.post('/api/open_folder', {});
 $('#undo').onclick = () => undoRedo('undo');
@@ -610,6 +718,10 @@ const SE = {
     setView('top');
     api.post('/api/finish_supports', {}).then(() => loadScene(false));
   },
+  newParts() {                                       // пока правили опоры, на платформу добавили детали
+    for (const id of S.parts.keys()) if (!SE.order.includes(id)) SE.order.push(id);
+    if (SE.p) SE.info();
+  },
   clear() {
     if (SE.vis) { SE.vis.traverse((o) => { if (o.material && DOT_MATS.delete(o.material)) o.material.dispose(); }); if (SE.p) SE.p.group.remove(SE.vis); }
     SE.vis = null; SE.hover = -1;
@@ -701,6 +813,7 @@ const SE = {
     };
     run();
   },
+  hideMarks() { SE.hover = -1; if (SE.vis) { SE.hoverDot.visible = false; SE.cross.visible = false; } },
   toLocal(pt) { return SE.p.group.worldToLocal(pt.clone()); },
   // показать опору idx в точке (x, y, z) нужным цветом — сама точка и её линия вниз
   place(idx, x, y, z, zb, color) {
@@ -748,7 +861,7 @@ const SE = {
       setDot(SE.cross, [l.x, l.y, z], SE.cross.userData.ok ? GREEN : RED);
       SE.probe(pt.x, pt.y, null, (r) => {
         SE.cross.userData.ok = r.ok;
-        if (!SE.st && SE.hover < 0) setDot(SE.cross, [l.x, l.y, z], r.ok ? (r.z_base > 0 ? INNER : GREEN) : RED);
+        if (!SE.st && SE.hover < 0 && !free.drag) setDot(SE.cross, [l.x, l.y, z], r.ok ? (r.z_base > 0 ? INNER : GREEN) : RED);
       }, pt.hit ? pt.z : null);
     }
   },
@@ -911,12 +1024,9 @@ const RG = {
 
 // ================================================================== обработчики мыши
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-// ПКМ: вращать вид, только если под курсором нет детали (решаем до того, как OrbitControls получит нажатие)
+// «Поворот»: ПКМ вращает вид, только если под курсором нет детали (решаем раньше, чем нажатие получит OrbitControls)
 view.addEventListener('pointerdown', (ev) => {
-  if (ev.button !== 2) return;
-  if (S.mode === 'select') return;                    // в «Выборе» ПКМ всегда двигает вид
-  const onPart = !!pick(ev, partMeshes()) || (S.mode === 'supports' && SE.p && SE.nearest(ev) >= 0);
-  controls.mouseButtons.RIGHT = onPart ? null : THREE.MOUSE.ROTATE;
+  if (ev.button === 2 && S.mode === 'rotate') orbit.mouseButtons.RIGHT = pick(ev, partMeshes()) ? null : THREE.MOUSE.ROTATE;
 }, { capture: true });
 canvas.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return;
@@ -930,6 +1040,7 @@ canvas.addEventListener('mousedown', (ev) => {
   if (ev.button === 2 && (ev.buttons & 1) && S.mode === 'supports') { ev.preventDefault(); SE.rightWhileLeft(); }
 });
 canvas.addEventListener('pointermove', (ev) => {
+  if (free.drag) return;                             // крутим вид — опоры не ищем
   if (S.mode === 'select') SEL.move(ev);
   else if (S.mode === 'supports') SE.move(ev);
   else if (S.mode === 'rotate') RG.move(ev);
@@ -968,14 +1079,13 @@ window.addEventListener('keydown', async (e) => {
 
 // ================================================================== старт
 function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
-window.addEventListener('resize', () => track.handleResize());
 resize(); setView('top'); loop();
 (async () => {
   const d = await api.get('/api/defaults');
   $('#out').value = d.output;
   await browse(d.input);
+  S.rev = (await api.get('/api/status')).rev;
   await loadScene(true);
-  if (S.parts.size) setView('top');
   poll();
 })();
-window.truprep = { S, SE, RG, setView, select, setMode, get camera() { return camera; }, get controls() { return controls; }, toScreen };
+window.truprep = { S, SE, RG, F, free, setView, select, setMode, get camera() { return camera; }, get controls() { return controls; }, toScreen };

@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from ..layout import LayoutRecipe, Placed, footprint, layout, orient
+from ..layout import LayoutRecipe, Placed, footprint, layout, orient, place_more
 from ..pipeline import _slice_chunk
 from ..slicer import PartSlices, Recipe, build_wza
 from ..supports_gen import (GenSupport, Rib, SupportRecipe, _point_ok, generate, generate_ribs,
@@ -84,7 +84,12 @@ class Session:
         self.parts: list[Part] = []
         self.failed: list[str] = []
         self.log: list[dict] = []
-        self.status = {"busy": False, "stage": "", "progress": 0.0, "message": "", "error": ""}
+        # rev растёт, когда фоновая работа изменила платформу: окно видит это и обновляет сцену
+        self.status = {"busy": False, "adding": False, "rev": 0,
+                       "stage": "", "progress": 0.0, "message": "", "error": ""}
+        self.queue: list[list[Path]] = []      # что ещё добавить на платформу («В работу»)
+        self.manual = False                    # техник двигал детали: сами их не перекладываем
+        self.saved = False                     # после сохранения ничего не меняли
         self.last_output: str = ""
         self.undo_stack: list = []
         self.redo_stack: list = []
@@ -99,6 +104,7 @@ class Session:
             e["part"] = part.name
         e.update(data)
         self.log.append(e)
+        self.saved = False
 
     def _run_bg(self, fn, *a):
         if self.status["busy"]:
@@ -112,58 +118,163 @@ class Session:
                 self._set(error=f"{type(ex).__name__}: {ex}", message="Ошибка")
                 traceback.print_exc()
             finally:
-                self._set(busy=False)
+                self._set(busy=False, adding=False)
         threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------------ загрузка
+    def clear(self) -> dict:
+        """Новая платформа: убрать все детали, правки и журнал."""
+        with self.lock:
+            if self.status["busy"]:
+                return {"ok": False, "message": "Программа ещё считает — подождите"}
+            self._reset()
+            self._set(stage="", progress=0.0, message="", error="")
+            return {"ok": True}
+
+    def _reset(self):
+        self.parts, self.failed, self.log = [], [], []
+        self.undo_stack, self.redo_stack = [], []
+        self.manual, self.saved, self.last_output = False, False, ""
+
     def load(self, files: list[str]):
+        """Новая платформа из этих файлов."""
         self._run_bg(self._load, [Path(f) for f in files])
 
     def _load(self, files: list[Path]):
-        t0 = time.time()
-        self._set(stage="Ориентация и поддержки", message=f"{len(files)} деталей…", progress=0.05)
-        with ProcessPoolExecutor(max_workers=min(self.workers, max(1, len(files)))) as ex:
-            res = []
-            for k, r in enumerate(ex.map(_prep, [(i, f, self.sup, self.lay) for i, f in enumerate(files)])):
-                res.append(r)
-                self._set(progress=0.05 + 0.7 * (k + 1) / len(files), message=f"{k + 1} из {len(files)}")
-        parts = []
-        for i, stl, om, m, s, rb, fp in res:
-            # сетка, прошедшая через другой процесс, тянет за собой кэш поиска лучей,
-            # который после распаковки отвечает неверно (опоры «не ставятся»); пересобираем
-            om = trimesh.Trimesh(vertices=np.array(om.vertices), faces=np.array(om.faces), process=False)
-            stl = trimesh.Trimesh(vertices=np.array(stl.vertices), faces=np.array(stl.faces), process=False)
-            p = Part(i, files[i].stem, str(files[i]), stl, m, om, s, rb, fp)
-            p.auto_supports = [(g.x, g.y) for g in s]
-            p.auto_base = m.copy()
-            parts.append(p)
         with self.lock:
-            self.parts = parts
-            self.log = []
-            self.undo_stack, self.redo_stack = [], []
-            self._edit("load", files=[str(f) for f in files])
-        self._set(stage="Раскладка", progress=0.8, message="")
-        self._layout()
+            self._reset()
+        self._add(files)
+
+    def add(self, files: list[str]):
+        """«В работу»: добавить детали к тем, что уже на платформе. Пока одни считаются,
+        можно добавлять следующие (из другой папки) — они встанут в очередь."""
+        with self.lock:
+            self.queue.append([Path(f) for f in files])
+            if self.status["adding"]:
+                return
+            try:
+                self._run_bg(self._add_queue)
+            except RuntimeError:
+                self.queue.clear()
+                raise
+            self._set(adding=True)
+
+    def _add_queue(self):
+        bad: list[str] = []
+        while True:
+            with self.lock:
+                if not self.queue:
+                    self._set(adding=False, error="; ".join(bad))
+                    return
+                files = self.queue.pop(0)
+            try:
+                self._add(files)
+            except ValueError as ex:
+                bad.append(str(ex))
+
+    def _unique(self, stem: str) -> str:
+        """Имя детали на платформе. В папках разных дней лежат файлы с одинаковыми именами."""
+        names = {p.name for p in self.parts}
+        name, k = stem, 2
+        while name in names:
+            name, k = f"{stem} ({k})", k + 1
+        return name
+
+    @staticmethod
+    def _number(p: Part, k: int):
+        p.id = k
+        p.supports = [GenSupport(k, g.x, g.y, g.z_top, g.z_base) for g in p.supports]
+        p.ribs = [Rib(k, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1) for r in p.ribs]
+        if p.place:
+            p.place = Placed(k, p.place.angle, p.place.dx, p.place.dy)
+
+    def _add(self, files: list[Path]):
+        t0 = time.time()
+        self._set(stage="Ориентация и поддержки", message=f"деталей: {len(files)}", progress=0.05)
+        parts, bad = [], []
+        with ProcessPoolExecutor(max_workers=min(self.workers, max(1, len(files)))) as ex:
+            jobs = [ex.submit(_prep, (0, f, self.sup, self.lay)) for f in files]
+            for k, (f, job) in enumerate(zip(files, jobs)):
+                try:
+                    _, stl, om, m, s, rb, fp = job.result()
+                except Exception as err:         # один битый файл не должен мешать остальным
+                    traceback.print_exc()
+                    bad.append(f"{f.name}: не удалось рассчитать ({type(err).__name__})")
+                    continue
+                # сетка, прошедшая через другой процесс, тянет за собой кэш поиска лучей,
+                # который после распаковки отвечает неверно (опоры «не ставятся»); пересобираем
+                om = trimesh.Trimesh(vertices=np.array(om.vertices), faces=np.array(om.faces), process=False)
+                stl = trimesh.Trimesh(vertices=np.array(stl.vertices), faces=np.array(stl.faces), process=False)
+                p = Part(0, f.stem, str(f), stl, m, om, s, rb, fp)
+                p.auto_supports = [(g.x, g.y) for g in s]
+                p.auto_base = m.copy()
+                parts.append(p)
+                self._set(progress=0.05 + 0.7 * (k + 1) / len(files), message=f"{k + 1} из {len(files)}")
+        if parts:
+            self._set(stage="Раскладка", progress=0.8, message="")
+            with self.lock:
+                first = len(self.parts)
+                for p in parts:
+                    p.name = self._unique(p.name)
+                    self._number(p, len(self.parts))
+                    self.parts.append(p)
+                self._edit("add_files", files=[p.source for p in parts])
+                if first:
+                    self._layout_new(first)
+                else:
+                    self._layout()
+                self.status["rev"] += 1
+        out = [p.name for p in parts if p.name in self.failed]
         self._set(stage="Готово", progress=1.0,
-                  message=f"{len(parts)} деталей, {sum(len(p.supports) for p in parts)} опор, "
-                          f"{time.time() - t0:.0f} с")
+                  message=f"Добавлено деталей: {len(parts)}, опор: {sum(len(p.supports) for p in parts)}, "
+                          f"{time.time() - t0:.0f} с" + (f". Не поместились: {', '.join(out)}" if out else ""))
+        if bad:
+            raise ValueError("; ".join(bad))
+
+    def _layout_new(self, first: int):
+        """Место для деталей с номера first: сначала в свободное место, не трогая остальных.
+        Если не влезли, а техник сам ничего не двигал, — переложить всю платформу."""
+        new = self.parts[first:]
+        lr = place_more([p.fp for p in new], [(p.fp, p.place) for p in self.parts[:first] if p.place],
+                        self.lay, workers=self.workers)
+        if lr.failed and not self.manual:
+            full = layout([p.fp for p in self.parts], self.lay, workers=self.workers)
+            if len(full.failed) < len(self.failed) + len(lr.failed):
+                self._apply_layout(full)
+                return
+        for pl in lr.placed:
+            new[pl.index].place = Placed(new[pl.index].id, pl.angle, pl.dx, pl.dy)
+        self._park([new[i] for i in lr.failed])
+        self._edit("auto_layout", strategy=lr.strategy, failed=self.failed)
+
+    def _park(self, parts: list[Part]):
+        """Не поместившиеся — рядом с платформой, целиком за краем, чтобы техник видел и решал."""
+        x = self.lay.plate_d / 2 + 5
+        for q in self.parts:                     # правее тех, что уже стоят за краем
+            if q.place and q.name in self.failed:
+                x = max(x, q.place.dx + (q.mesh.bounds[1, 0] - q.mesh.bounds[0, 0]) / 2 + 5)
+        for p in parts:
+            w = p.mesh.bounds[1, 0] - p.mesh.bounds[0, 0]
+            p.place = Placed(p.id, 0.0, x + w / 2, 0.0)
+            x += w + 5
+            self.failed.append(p.name)
 
     def _layout(self):
         with self.lock:
-            lr = layout([p.fp for p in self.parts], self.lay, workers=self.workers)
-            for p in self.parts:
-                p.place = None
-            for pl in lr.placed:
-                self.parts[pl.index].place = pl
-            self.failed = [self.parts[i].name for i in lr.failed]
-            # не поместившиеся — рядом с платформой, целиком за краем, чтобы техник видел и решал
-            x = self.lay.plate_d / 2 + 5
-            for i in lr.failed:
-                b = self.parts[i].mesh.bounds
-                w = b[1, 0] - b[0, 0]
-                self.parts[i].place = Placed(i, 0.0, x + w / 2, 0.0)
-                x += w + 5
-            self._edit("auto_layout", strategy=lr.strategy, failed=self.failed)
+            self._apply_layout(layout([p.fp for p in self.parts], self.lay, workers=self.workers))
+
+    def _apply_layout(self, lr):
+        for p in self.parts:
+            p.place = None
+        for pl in lr.placed:
+            self.parts[pl.index].place = pl
+        self.failed = []
+        self._park([self.parts[i] for i in lr.failed])
+        self.manual = False
+        # отмена старой правки опор не должна возвращать деталь на прежнее место
+        for snap in self.undo_stack + self.redo_stack:
+            snap["state"]["place"] = self.parts[snap["pid"]].place
+        self._edit("auto_layout", strategy=lr.strategy, failed=self.failed)
 
     def auto_layout(self):
         self._run_bg(self._auto_layout_bg)
@@ -171,6 +282,7 @@ class Session:
     def _auto_layout_bg(self):
         self._set(stage="Раскладка", progress=0.3, message="")
         self._layout()
+        self.status["rev"] += 1
         self._set(stage="Готово", progress=1.0, message="Детали разложены заново")
 
     # ------------------------------------------------------------ сцена
@@ -182,7 +294,8 @@ class Session:
                 "tube": {"d_bottom": self.sup.d_bottom, "d_top": self.sup.d_top},
                 "parts": [self._part_json(p) for p in self.parts],
                 "failed": self.failed,
-                "edits": len([e for e in self.log if e["action"] not in ("load", "auto_layout")]),
+                "edits": len([e for e in self.log if e["action"] not in ("add_files", "auto_layout")]),
+                "saved": self.saved,
                 "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
                 "problems": self.check(),
                 "output": self.last_output,
@@ -191,7 +304,7 @@ class Session:
     def _part_json(self, p: Part) -> dict:
         b = p.mesh.bounds
         return {
-            "id": p.id, "name": p.name, "faces": int(len(p.mesh.faces)),
+            "id": p.id, "name": p.name, "source": p.source, "folder": Path(p.source).parent.name, "faces": int(len(p.mesh.faces)),
             "angle": math.degrees(p.place.angle) if p.place else 0.0,
             "dx": p.place.dx if p.place else 0.0, "dy": p.place.dy if p.place else 0.0,
             "tilt": p.tilt, "bounds": b.round(3).tolist(),
@@ -403,6 +516,7 @@ class Session:
             old = (p.place.dx, p.place.dy)
             p.place = Placed(p.id, p.place.angle, float(dx), float(dy))
             self.failed = [f for f in self.failed if f != p.name]
+            self.manual = True
             self._edit("move", p, frm=[round(v, 3) for v in old], to=[round(float(dx), 3), round(float(dy), 3)])
             return {"ok": True, "part": self._part_json(p), "problems": self.check()}
 
@@ -414,6 +528,7 @@ class Session:
             a = math.radians(float(absolute)) if absolute is not None else p.place.angle + math.radians(float(deg))
             old = math.degrees(p.place.angle)
             p.place = Placed(p.id, a, p.place.dx, p.place.dy)
+            self.manual = True
             self._edit("rotate", p, frm=round(old, 2), to=round(math.degrees(a), 2))
             return {"ok": True, "part": self._part_json(p), "problems": self.check()}
 
@@ -477,11 +592,7 @@ class Session:
             p = self.parts.pop(int(pid))
             self.failed = [f for f in self.failed if f != p.name]
             for k, q in enumerate(self.parts):
-                q.id = k
-                q.supports = [GenSupport(k, g.x, g.y, g.z_top, g.z_base) for g in q.supports]
-                q.ribs = [Rib(k, r.x0, r.y0, r.z0, r.x1, r.y1, r.z1) for r in q.ribs]
-                if q.place:
-                    q.place = Placed(k, q.place.angle, q.place.dx, q.place.dy)
+                self._number(q, k)
             self.undo_stack, self.redo_stack = [], []    # номера деталей сдвинулись
             self._edit("remove_part", p)
             return {"ok": True}
@@ -611,6 +722,9 @@ class Session:
                                           for k in range(len(names))}},
                       f, ensure_ascii=False, indent=1)
         (out_dir / "Version.txt").write_text(f"truprep {VERSION}\n", encoding="utf-8")
-        self.last_output = str(out_dir)
+        with self.lock:
+            self.last_output = str(out_dir)
+            self.saved = len(self.log) == len(log)        # пока считали, техник мог что-то поправить
+            self.status["rev"] += 1
         self._set(stage="Готово", progress=1.0,
                   message=f"Сохранено: {out_dir} ({n} слоёв, {time.time() - t0:.0f} с)")

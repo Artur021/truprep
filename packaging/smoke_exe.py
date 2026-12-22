@@ -49,7 +49,7 @@ try:
             time.sleep(1)
     assert b"<html" in call("/"), "нет страницы окна"
     assert len(call("/vendor/three.module.min.js")) > 100000, "нет three.js"
-    call("/api/load", {"files": [str(p) for p in sorted(tmp.glob("*.stl"))]})
+    call("/api/add", {"files": [str(p) for p in sorted(tmp.glob("*.stl"))]})
     time.sleep(1)
     print("расчёт:", wait()["message"])
     scene = json.loads(call("/api/scene"))

@@ -50,7 +50,6 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: va
 .hint { color: var(--muted); font-size: 12px; }
 #problems { display: flex; flex-direction: column; gap: 4px; }
 #problems div { background: #fdecee; color: var(--danger); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
-.warn { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
 
 #status { margin-top: auto; padding: 10px 16px 14px; border-top: 1px solid var(--line); background: #fafbfc; position: sticky; bottom: 0; }
 #stage { font-weight: 600; min-height: 18px; }
@@ -97,3 +96,9 @@ body.mode-supports #legend .sup-only { display: inline; }
 #legend .sel-only { display: none; }
 body.mode-select #legend .sel-only { display: inline; }
 body.mode-select #legend .hl-only { display: none; }
+
+.parts li .nm small { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+#stls li.used .nm, #stls li.used .meta { color: #2e7d32; }
+#ask { position: fixed; inset: 0; background: rgba(20,26,36,.35); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.ask-box { background: #fff; border-radius: 12px; padding: 18px 20px; max-width: 460px; box-shadow: 0 10px 40px rgba(0,0,0,.25); line-height: 1.45; overflow-wrap: anywhere; }
+#ask-btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
