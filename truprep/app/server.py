@@ -142,8 +142,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.auto_layout()
                 return self._json({"ok": True})
             if act == "build":
-                s.build(b["out"])
-                return self._json({"ok": True})
+                return self._json(s.build(b["out"], bool(b.get("overwrite"))))
             if act == "add_support":
                 return self._json(s.add_support(b["part"], b["x"], b["y"], b.get("ribs", True), b.get("z")))
             if act == "remove_support":
@@ -190,6 +189,17 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def _may_close():
+    """Окно закрывают: спросить, если пропадёт несохранённая работа. False — не закрывать."""
+    text = SESSION.unsaved() if SESSION else ""
+    if not text or os.name != "nt":
+        return True
+    import ctypes
+    u = ctypes.windll.user32
+    # «Да/Нет» с предупреждением, по умолчанию «Нет»
+    return u.MessageBoxW(u.GetForegroundWindow(), text + "\n\nЗакрыть программу?", "truprep", 0x4 | 0x30 | 0x100) == 6
+
+
 def serve(port: int = PORT, window: bool = True, workers: int | None = None):
     global SESSION
     if _already_running(port):
@@ -208,8 +218,9 @@ def serve(port: int = PORT, window: bool = True, workers: int | None = None):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         import webview                      # pywebview: отдельное окно без браузера
-        webview.create_window("truprep — подготовка печати TruPrint 1000", url,
-                              width=1500, height=950, min_size=(1100, 700))
+        win = webview.create_window("truprep — подготовка печати TruPrint 1000", url,
+                                    width=1500, height=950, min_size=(1100, 700))
+        win.events.closing += _may_close
         webview.start()
     except ImportError:
         webbrowser.open(url)

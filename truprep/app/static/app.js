@@ -686,7 +686,16 @@ async function confirmReset(id) {
   return !d || !d.edited || await ask('У этой детали опоры поправлены вручную. После наклона программа расставит их заново. Вернуть прежние можно через Ctrl+Z.', [['Наклонить', 1]]) === 1;
 }
 $('#relayout').onclick = async () => { const r = await api.post('/api/autolayout'); if (!r.ok) return toast(r.message); poll(); };
-$('#build').onclick = async () => { const r = await api.post('/api/build', { out: $('#out').value }); if (!r.ok) return toast(r.message); poll(); };
+$('#build').onclick = async () => {
+  const out = $('#out').value;
+  let r = await api.post('/api/build', { out });
+  if (r.exists) {
+    if (await ask('В этой папке уже есть сохранённая печать. Заменить её?', [['Заменить', 1]], true) !== 1) return;
+    r = await api.post('/api/build', { out, overwrite: true });
+  }
+  if (!r.ok) return toast(r.message, 5000);
+  poll();
+};
 $('#openout').onclick = () => api.post('/api/open_folder', {});
 $('#undo').onclick = () => undoRedo('undo');
 $('#redo').onclick = () => undoRedo('redo');
