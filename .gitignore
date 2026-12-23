@@ -6,3 +6,13 @@ build/
 dist/
 .venv/
 render_platform_example.py
+
+# результаты сохранения и детали пациентов не должны попадать в репозиторий, где бы ни лежали
+*.WZA
+*.wza
+*.stl
+*.STL
+Placement.xml
+edits.json
+Version.txt
+Slices.tmp
