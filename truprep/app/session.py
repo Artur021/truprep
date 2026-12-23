@@ -35,6 +35,13 @@ FLAT_DEG = 15.0          # «плоские» места: грань смотр�
 GAP_MM = 1.4             # «пробел»: нависание дальше этого от ближайшей опоры (у CAMbridge максимум ~1,36)
 
 
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """1 слой, 2 слоя, 5 слоёв."""
+    a, b = n % 10, n % 100
+    word = one if a == 1 and b != 11 else few if 2 <= a <= 4 and not 12 <= b <= 14 else many
+    return f"{n} {word}"
+
+
 @dataclass
 class Part:
     id: int
@@ -115,7 +122,9 @@ class Session:
             try:
                 fn(*a)
             except Exception as ex:          # показать в окне, а не упасть молча
-                self._set(error=f"{type(ex).__name__}: {ex}", message="Ошибка")
+                # наши собственные отказы — уже готовая фраза; у остальных полезно видеть и вид ошибки
+                own = type(ex) in (ValueError, RuntimeError)
+                self._set(error=str(ex) if own else f"{type(ex).__name__}: {ex}", message="Ошибка")
                 traceback.print_exc()
             finally:
                 self._set(busy=False, adding=False)
@@ -226,7 +235,8 @@ class Session:
                 self.status["rev"] += 1
         out = [p.name for p in parts if p.name in self.failed]
         self._set(stage="Готово", progress=1.0,
-                  message=f"Добавлено деталей: {len(parts)}, опор: {sum(len(p.supports) for p in parts)}, "
+                  message=f"На платформу: {plural(len(parts), 'деталь', 'детали', 'деталей')}, "
+                          f"{plural(sum(len(p.supports) for p in parts), 'опора', 'опоры', 'опор')}, "
                           f"{time.time() - t0:.0f} с" + (f". Не поместились: {', '.join(out)}" if out else ""))
         if bad:
             raise ValueError("; ".join(bad))
@@ -649,7 +659,7 @@ class Session:
                 canvas[v0:v1, u0:u1] = m[v0 - v:v1 - v, u0 - u:u1 - u]
             if rr.max() > R + cell:
                 out.append({"kind": "outside", "parts": [p.id],
-                            "text": f"{p.name}: выходит за рабочую зону на {rr.max() - R:.1f} мм",
+                            "text": f"{p.name}: выходит за рабочую зону на " + f"{rr.max() - R:.1f} мм".replace(".", ","),
                             "shapes": shapes(canvas & outside_zone)})
             masks.append((p, canvas))
         for a in range(len(masks)):
@@ -660,7 +670,7 @@ class Session:
                     db = cv2.dilate(masks[b][1], kern)
                     real = bool(np.any(masks[a][1] & masks[b][1]))
                     out.append({"kind": "overlap", "parts": [pa.id, pb.id],
-                                "text": f"{pa.name} и {pb.name}: " + ("пересекаются" if real else f"ближе {self.lay.spacing} мм"),
+                                "text": f"{pa.name} и {pb.name}: " + ("пересекаются" if real else f"ближе {str(self.lay.spacing).replace('.', ',')} мм"),
                                 "shapes": shapes(da & db)})
         return out
 
@@ -696,7 +706,7 @@ class Session:
         out_dir.mkdir(parents=True, exist_ok=True)
         t = self.recipe.thickness
         n = int(math.ceil(max(m.bounds[1, 2] for m in meshes) / t))
-        self._set(stage="Нарезка", progress=0.05, message=f"{n} слоёв")
+        self._set(stage="Нарезка", progress=0.05, message=plural(n, "слой", "слоя", "слоёв"))
         chunk = 100
         tasks = [(k, l0) for k in range(len(meshes)) for l0 in range(0, n, chunk)]
         secs = [[None] * n for _ in meshes]
@@ -729,4 +739,4 @@ class Session:
             self.saved = len(self.log) == len(log)        # пока считали, техник мог что-то поправить
             self.status["rev"] += 1
         self._set(stage="Готово", progress=1.0,
-                  message=f"Сохранено: {out_dir} ({n} слоёв, {time.time() - t0:.0f} с)")
+                  message=f"Сохранено за {time.time() - t0:.0f} с, {plural(n, 'слой', 'слоя', 'слоёв')}")

@@ -11,131 +11,136 @@
 </script>
 </head>
 <body class="mode-select">
-<aside id="side">
-  <header>
-    <div class="brand">truprep <span id="ver"></span></div>
-    <div class="sub">TRUMPF TruPrint 1000 · Scheftner CoCr</div>
-  </header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.9 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 20 20"><path d="M4 16l.8-3.4L13 4.4l2.6 2.6-8.2 8.2z"/></symbol>
+  <symbol id="i-move" viewBox="0 0 20 20"><path d="M5 3l10.5 7.2-4.7.9-2.4 4.4z"/></symbol>
+  <symbol id="i-rot" viewBox="0 0 20 20"><path d="M15.8 7.5A6.5 6.5 0 1 0 16.5 10M16.3 3.8v3.9h-3.9"/></symbol>
+  <symbol id="i-sup" viewBox="0 0 20 20"><path d="M3 5.2c4-2 10-2 14 0M5.5 8v8M10 7.3V16M14.5 8v8M3 16.5h14"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 20 20"><path d="M7.5 4L3.5 8l4 4M4 8h7.5a4.5 4.5 0 0 1 0 9H8"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 20 20"><path d="M12.5 4l4 4-4 4M16 8H8.5a4.5 4.5 0 0 0 0 9H12"/></symbol>
+  <symbol id="i-ccw" viewBox="0 0 20 20"><path d="M4.2 7.5A6.5 6.5 0 1 1 3.5 10M3.7 3.800v3.900h3.900"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 20 20"><path d="M12 4.5L6.5 10l5.5 5.5"/></symbol>
+  <symbol id="i-next" viewBox="0 0 20 20"><path d="M8 4.5l5.5 5.5L8 15.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
+</svg>
 
-  <section id="files">
-    <h2>1. Детали</h2>
-    <div class="path-row">
-      <button id="up" title="На уровень выше">↑</button>
-      <input id="path" spellcheck="false">
-      <button id="go" title="Открыть папку">→</button>
-    </div>
-    <ul id="dirs" class="list"></ul>
-    <ul id="stls" class="list"></ul>
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="all"> все STL</label>
-      <span id="picked" class="muted"></span>
-    </div>
-    <button id="calc" class="primary" title="Добавить отмеченные детали на платформу. Можно сменить папку и добавить ещё">В работу</button>
-  </section>
-
-  <section id="platform" hidden>
-    <h2 id="plate-title">2. Платформа</h2>
-    <ul id="parts" class="list parts"></ul>
-    <div id="sel" class="sel" hidden>
-      <div class="sel-name" id="sel-name"></div>
-      <div class="btns">
-        <button data-act="rot" data-v="-15" title="Повернуть против часовой (Shift+R)">⟲ 15°</button>
-        <button data-act="rot" data-v="15" title="Повернуть по часовой (R)">⟳ 15°</button>
-        <button data-act="flip" title="Перевернуть на 180° (опоры пересчитаются)">Перевернуть 180°</button>
-        <button data-act="reset" title="Вернуть автоматическую ориентацию">Как было</button>
-      </div>
-      <div class="rot-num">
-        <span>Повернуть на</span><input id="rot-deg" type="number" value="5" step="1">
-        <span>° вокруг</span>
-        <button data-act="num" data-axis="x" class="ax-x">X</button>
-        <button data-act="num" data-axis="y" class="ax-y">Y</button>
-        <button data-act="num" data-axis="z" class="ax-z">Z</button>
-      </div>
-      <div id="stats" class="stats"></div>
-      <div class="btns">
-        <button data-act="regen">Опоры заново</button>
-        <button data-act="remove" class="danger">Убрать деталь</button>
-      </div>
-      <div class="hint">Двигать: тянуть мышью в режиме «Выбор» или стрелки (Shift — по 5 мм). Крутить: режим «Поворот».</div>
-    </div>
-    <div class="btns">
-      <button id="relayout">Разложить заново</button>
-      <button id="newplate" title="Убрать все детали и начать новую платформу">Новая платформа</button>
-    </div>
-    <div id="problems"></div>
-  </section>
-
-  <section id="save" hidden>
-    <h2>3. Сохранить</h2>
-    <input id="out" spellcheck="false">
-    <button id="build" class="primary">Сохранить WZA</button>
-    <button id="openout" hidden>Открыть папку</button>
-  </section>
-
-  <footer id="status">
-    <div id="stage"></div>
-    <div class="bar"><div id="barfill"></div></div>
-    <div id="msg"></div>
-  </footer>
+<aside id="files" class="panel">
+  <h1>truprep <span id="ver"></span></h1>
+  <div class="crumbs-row">
+    <button id="up" class="icon" title="На папку выше"><svg><use href="#i-up"/></svg></button>
+    <nav id="crumbs" aria-label="Папка"></nav>
+    <button id="editpath" class="icon" title="Вписать путь"><svg><use href="#i-pen"/></svg></button>
+  </div>
+  <input id="path" type="text" spellcheck="false" aria-label="Путь к папке" hidden>
+  <ul id="dirs"></ul>
+  <label class="all" id="all-row"><input type="checkbox" id="all"><span id="picked"></span></label>
+  <ul id="stls"></ul>
+  <p id="nofiles" class="note" hidden>В этой папке нет STL. Откройте папку с нужным днём.</p>
+  <div class="foot"><button id="calc" class="main" title="Добавить отмеченные детали на платформу">В работу</button></div>
 </aside>
 
 <main id="view">
   <div id="toolbar">
     <div class="group" id="modes">
-      <button data-mode="select" class="on" title="Выбор и перенос детали (V)">Выбор</button>
-      <button data-mode="rotate" title="Поворот детали кольцами (T)">Поворот</button>
-      <button data-mode="supports" title="Правка опор по деталям (S)">Опоры</button>
+      <button data-mode="select" class="on" title="Двигать детали по платформе"><svg><use href="#i-move"/></svg>Выбор<kbd>V</kbd></button>
+      <button data-mode="rotate" title="Поворачивать и наклонять деталь"><svg><use href="#i-rot"/></svg>Поворот<kbd>T</kbd></button>
+      <button data-mode="supports" title="Править опоры по одной детали"><svg><use href="#i-sup"/></svg>Опоры<kbd>S</kbd></button>
     </div>
     <div class="group">
-      <button id="undo" title="Отменить (Ctrl+Z)">↶</button>
-      <button id="redo" title="Повторить (Ctrl+Y)">↷</button>
+      <button id="undo" class="icon" title="Отменить (Ctrl+Z)"><svg><use href="#i-undo"/></svg></button>
+      <button id="redo" class="icon" title="Повторить (Ctrl+Y)"><svg><use href="#i-redo"/></svg></button>
     </div>
-    <div class="group">
-      <label class="chk"><input type="checkbox" id="t-hl" checked> нависания</label>
-      <label class="chk"><input type="checkbox" id="t-sup" checked> опоры</label>
-      <label class="chk"><input type="checkbox" id="t-rib" checked> рёбра</label>
-    </div>
-    <div class="group">
-      <label class="chk" title="Перспектива («рыбий глаз»). Выключено — ортография, размеры как на чертеже"><input type="checkbox" id="t-persp"> перспектива</label>
+    <span class="space"></span>
+    <div class="group" id="shows">
+      <label class="tgl t-hl"><input type="checkbox" id="t-hl" checked>Нависания</label>
+      <label class="tgl t-sup"><input type="checkbox" id="t-sup" checked>Опоры</label>
+      <label class="tgl t-sup"><input type="checkbox" id="t-rib" checked>Рёбра</label>
+      <label class="tgl" title="Показывать с искажением, как видит глаз. Выключено — размеры как на чертеже"><input type="checkbox" id="t-persp">Перспектива</label>
     </div>
     <div class="group" id="views">
-      <button data-view="iso">3D</button>
       <button data-view="top">Сверху</button>
       <button data-view="bottom">Снизу</button>
       <button data-view="front">Сбоку</button>
+      <button data-view="iso">3D</button>
     </div>
   </div>
-  <div id="legend">
-    <span class="sel-only"><i style="background:#4fb06d"></i>деталь в порядке</span>
-    <span class="sel-only"><i style="background:#e0484f"></i>пересекается или за краем</span>
-    <span class="sel-only"><i style="background:#ffd21f;outline:1px solid #7a0000"></i>место пересечения</span>
-    <span class="hl-only"><i style="background:#c3c8cf"></i>деталь</span>
-    <span class="hl-only"><i style="background:#ec7d84"></i>нужна опора</span>
-    <span class="hl-only"><i style="background:#a3222b"></i>плоское снизу</span>
-    <span><i style="background:#2f5fb3"></i>опоры</span>
-    <span class="sup-only"><i style="background:#8e3fc4"></i>опора с детали</span>
-    <span class="sup-only"><i style="background:#f2c230"></i>пробел &gt; 1,4 мм</span>
-  </div>
+
   <div id="supbar" hidden>
-    <button id="sb-prev" title="Предыдущая деталь (P)">←</button>
+    <button id="sb-prev" class="icon" title="Предыдущая деталь (P)"><svg><use href="#i-prev"/></svg></button>
     <div id="sb-info"></div>
-    <button id="sb-next" title="Следующая деталь (N)">→</button>
-    <button id="sb-done" class="primary-s" title="Выйти из правки опор (Esc)">Готово</button>
+    <button id="sb-next" class="icon" title="Следующая деталь (N)"><svg><use href="#i-next"/></svg></button>
+    <button id="sb-done" title="Вернуться к платформе (Esc)">Готово</button>
   </div>
-  <div id="suphelp" hidden>
-    Навести на точку — подсветка · ЛКМ тянуть — перенести · ЛКМ + ПКМ или Delete — удалить ·
-    клик по детали — новая опора (можно и «внутри»: поверните вид, щёлкните по нужному месту — опора встанет на деталь, фиолетовая) ·
-    ПКМ — вращать, Shift + ПКМ или средняя — двигать вид · колесо — зум · Ctrl+Z — отменить
+  <div id="hud" hidden></div>
+  <div id="tags"></div>
+  <div id="empty"><b>Платформа пустая</b>Отметьте детали слева и нажмите «В работу». Детали можно собирать из разных папок.</div>
+
+  <div id="corner">
+    <div id="help">
+      <div class="help-head"><span id="help-title"></span><button id="help-x" class="icon" title="Свернуть подсказку"><svg><use href="#i-x"/></svg></button></div>
+      <dl id="help-list"></dl>
+    </div>
+    <div id="legend">
+      <span class="sel-only"><i class="c-ok"></i>в порядке</span>
+      <span class="sel-only"><i class="c-bad"></i>пересекается или за краем</span>
+      <span class="hl-only"><i class="c-over"></i>нужна опора</span>
+      <span class="hl-only"><i class="c-flat"></i>плоское снизу</span>
+      <span class="sup-only"><i class="c-sup dot"></i>опора с платформы</span>
+      <span class="sup-only"><i class="c-inner dot"></i>опора с детали</span>
+      <span class="sup-only"><i class="c-gap dot"></i>до опоры дальше 1,4 мм</span>
+      <button id="help-q" title="Показать подсказку по мыши и клавишам">Подсказка</button>
+    </div>
   </div>
-  <div id="rothelp" hidden>
-    Щёлкните деталь, тяните цветное кольцо: красное — X, зелёное — Y, синее — Z. Шаг 5°, с Shift — 1°, с Ctrl — свободно.
-    Поворот вокруг X и Y пересчитывает опоры детали.
+
+  <div id="status" role="status" hidden>
+    <div class="st-top"><b id="stage"></b><span id="msg"></span></div>
+    <div class="bar"><div id="barfill"></div></div>
   </div>
-  <div id="empty">Отметьте STL слева и нажмите «В работу»</div>
-  <div id="ask" hidden><div class="ask-box"><div id="ask-text"></div><div id="ask-btns"></div></div></div>
-  <div id="toast"></div>
-  <div id="edits"></div>
+  <div id="error" role="alert" hidden><span id="error-text"></span><button id="error-x" class="icon" title="Закрыть"><svg><use href="#i-x"/></svg></button></div>
+  <div id="toast" role="status"></div>
+  <div id="tip" role="status"></div>
 </main>
+
+<aside id="platform" class="panel">
+  <div class="p-head"><h2>Платформа</h2><button id="newplate" title="Убрать все детали и начать новую платформу">Новая</button></div>
+  <p id="summary" class="note"></p>
+  <ol id="parts"></ol>
+  <button id="relayout" class="wide" title="Программа сама разложит детали плотнее к центру">Разложить заново</button>
+  <div id="problems"></div>
+
+  <section id="sel" hidden>
+    <h2 id="sel-name"></h2>
+    <dl id="stats"></dl>
+    <div class="grid4">
+      <button data-act="rot" data-v="-15" title="Повернуть на платформе против часовой (Shift+R)"><svg><use href="#i-ccw"/></svg>15°</button>
+      <button data-act="rot" data-v="15" title="Повернуть на платформе по часовой (R)"><svg><use href="#i-rot"/></svg>15°</button>
+      <button data-act="flip" class="two" title="Верх станет низом, опоры пересчитаются">Перевернуть</button>
+    </div>
+    <div class="rot-num">
+      <label for="rot-deg">Наклон</label><input id="rot-deg" type="number" value="5" step="1">
+      <span>° по оси</span>
+      <button data-act="num" data-axis="x" class="ax-x">X</button>
+      <button data-act="num" data-axis="y" class="ax-y">Y</button>
+      <button data-act="num" data-axis="z" class="ax-z">Z</button>
+    </div>
+    <div class="grid4">
+      <button data-act="reset" class="two" title="Вернуть положение, которое выбрала программа">Как было</button>
+      <button data-act="regen" class="two" title="Расставить опоры этой детали заново">Опоры заново</button>
+      <button data-act="remove" class="four danger" title="Убрать деталь с платформы (Delete)">Убрать с платформы</button>
+    </div>
+  </section>
+
+  <div class="foot" id="save">
+    <label for="out">Папка для WZA</label>
+    <input id="out" type="text" spellcheck="false">
+    <div id="saved" hidden><span>Сохранено</span><button id="openout">Открыть папку</button></div>
+    <button id="build" class="main">Сохранить WZA</button>
+  </div>
+</aside>
+
+<div id="ask" hidden><div class="ask-box" role="dialog" aria-modal="true" aria-labelledby="ask-text"><div id="ask-text"></div><div id="ask-btns"></div></div></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

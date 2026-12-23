@@ -19,10 +19,25 @@ const api = {
 };
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
-function toast(text, ms = 2600) {
+const pl = (n, one, few, many) => {              // 1 опора, 2 опоры, 5 опор
+  const a = n % 10, b = n % 100;
+  return `${n} ${a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many}`;
+};
+const num = (v, k = 1) => v.toFixed(k).replace('.', ',');
+function toast(text, ms = 3200) {
   const t = $('#toast'); t.textContent = text; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
+// короткий ответ прямо у курсора: почему сюда нельзя поставить опору
+function tip(text, ev, ms = 2600) {
+  const t = $('#tip'), r = view.getBoundingClientRect(); t.textContent = text; t.classList.add('show');
+  const x = Math.min(ev.clientX - r.left + 16, r.width - t.offsetWidth - 8), y = Math.min(ev.clientY - r.top + 16, r.height - t.offsetHeight - 8);
+  t.style.transform = `translate(${Math.max(8, x)}px, ${y}px)`;
+  clearTimeout(tip._t); tip._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function fail(text) { $('#error-text').textContent = text; $('#error').hidden = !text; }
+$('#error-x').onclick = () => fail('');
+function hud(text) { $('#hud').textContent = text || ''; $('#hud').hidden = !text; }
 const OVER_NZ = -Math.cos(65 * Math.PI / 180);   // нависание: грань смотрит вниз круче 65°
 const FLAT_NZ = -Math.cos(15 * Math.PI / 180);   // «плоское снизу»
 
@@ -30,7 +45,7 @@ const FLAT_NZ = -Math.cos(15 * Math.PI / 180);   // «плоское снизу�
 const view = $('#view');
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
-renderer.setClearColor(0xeef0f3);
+renderer.setClearColor(0xe6e9ea);
 view.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 const scene = new THREE.Scene();
@@ -187,8 +202,10 @@ function frame(center, size, dirArr) {
   if (controls === free) free.look(); else controls.update();
 }
 const VIEWS = { iso: [0, -1, 0.8], top: [0, -0.0001, 1], bottom: [0, -0.0001, -1], front: [0, -1, 0.06] };
+function markView(v) { $$('#views button').forEach((b) => b.classList.toggle('on', b.dataset.view === v)); }
 function setView(v) {
-  frame(new THREE.Vector3(0, 0, 10), 112, VIEWS[v]);
+  frame(new THREE.Vector3(0, 0, 10), 118, VIEWS[v]);
+  markView(v);
   if (plateGroup) plateGroup.visible = v !== 'bottom';
 }
 
@@ -198,19 +215,54 @@ function buildPlate(plate) {
   if (plateGroup) scene.remove(plateGroup);
   plateGroup = new THREE.Group();
   const R = plate.d / 2;
-  const disk = new THREE.Mesh(new THREE.CircleGeometry(R, 128),
-    new THREE.MeshStandardMaterial({ color: 0xb9bec6, roughness: .9, transparent: true, opacity: .55, depthWrite: false, side: THREE.DoubleSide }));
-  disk.renderOrder = -1;
+  const disk = new THREE.Mesh(new THREE.CircleGeometry(R, 160),
+    new THREE.MeshBasicMaterial({ color: 0xcdd3d5, transparent: true, opacity: .8, depthWrite: false, side: THREE.DoubleSide }));
+  disk.renderOrder = -2;
   plateGroup.add(disk);
-  const pts = []; for (let i = 0; i <= 256; i++) { const a = i / 256 * Math.PI * 2; pts.push(new THREE.Vector3((R - plate.margin) * Math.cos(a), (R - plate.margin) * Math.sin(a), 0.01)); }
-  plateGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x6b7482 })));
-  const ax = new THREE.AxesHelper(6); ax.position.set(-R + 2, -R + 2, 0.02); plateGroup.add(ax);
+  // масштаб: тонкие кольца через 10 мм и перекрестие; тёмное кольцо — граница рабочей зоны
+  const circle = (r, color) => {
+    const pts = []; for (let i = 0; i <= 200; i++) { const a = i / 200 * Math.PI * 2; pts.push(new THREE.Vector3(r * Math.cos(a), r * Math.sin(a), 0.01)); }
+    return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color }));
+  };
+  for (let r = 10; r < R - plate.margin; r += 10) plateGroup.add(circle(r, 0xb9c1c4));
+  const q = R - plate.margin, V = (x, y) => new THREE.Vector3(x, y, 0.01);
+  plateGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([V(-q, 0), V(q, 0), V(0, -q), V(0, q)]), new THREE.LineBasicMaterial({ color: 0xb9c1c4 })));
+  plateGroup.add(circle(q, 0x566065));
   scene.add(plateGroup);
+}
+
+// Обводка выбранной детали: её силуэт, сдвинутый на пару пикселей в 12 сторон, рисуется позади всех деталей.
+// Цвет самой детали при этом не меняется — зелёная остаётся зелёной, красная красной.
+const outlineMat = new THREE.ShaderMaterial({
+  uniforms: { px: { value: new THREE.Vector2() } }, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `uniform vec2 px; void main(){ float a = float(gl_InstanceID) * 0.5235988;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position.xy += vec2(cos(a), sin(a)) * px * gl_Position.w; gl_Position.z = 0.9999 * gl_Position.w; }`,
+  fragmentShader: 'void main(){ gl_FragColor = vec4(0.05, 0.07, 0.08, 1.0); }',
+});
+let outline = null;
+function drawOutline() {
+  if (outline) { outline.parent?.remove(outline); outline.dispose(); outline = null; }
+  const p = S.parts.get(S.sel); if (!p || S.mode !== 'select') return;
+  outline = new THREE.InstancedMesh(p.mesh.geometry, outlineMat, 12);
+  outline.raycast = () => {}; outline.frustumCulled = false; outline.renderOrder = -1;
+  p.group.add(outline);
+}
+
+// Номера деталей на платформе — те же, что в списке справа
+function moveTags() {
+  const box = $('#tags'), show = S.mode !== 'supports'; box.classList.toggle('only-sel', S.mode === 'rotate'); box.hidden = !show; if (!show) return;
+  const r = canvas.getBoundingClientRect();
+  for (const p of S.parts.values()) {
+    if (!p.tag) { p.tag = document.createElement('span'); box.append(p.tag); }
+    const [x, y] = toScreen(p.group.localToWorld(p.mesh.geometry.userData.anchor.clone()));
+    p.tag.style.transform = `translate(${x - r.left}px, ${y - r.top}px) translate(-50%, -50%)`;
+  }
 }
 
 // ================================================================== детали
 const COL = { part: new THREE.Color(0xc3c8cf), over: new THREE.Color(0xec7d84), flat: new THREE.Color(0xa3222b),
-  ok: new THREE.Color(0x4fb06d), bad: new THREE.Color(0xe0484f) };
+  ok: new THREE.Color(0x4fae6e), bad: new THREE.Color(0xdd4a49) };
 const supMat = new THREE.MeshStandardMaterial({ color: 0x2f5fb3, roughness: .6 });
 const supMatSel = new THREE.MeshStandardMaterial({ color: 0x3f7ae0, roughness: .6, emissive: 0x0b2a66, emissiveIntensity: .4 });
 const ribMat = new THREE.LineBasicMaterial({ color: 0x6d93d6 });
@@ -269,7 +321,11 @@ function makePartMesh(buf) {
   g.computeBoundingBox();
   g.computeBoundsTree();
   const center = g.boundingBox.getCenter(new THREE.Vector3());
-  g.userData = { n, fn, area, pos, center };
+  // точка для номера: поверхность детали, ближайшая к её середине в плане
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < pos.length; i += 9) { const d = (pos[i] - center.x) ** 2 + (pos[i + 1] - center.y) ** 2 - 0.05 * pos[i + 2]; if (d < bd) { bd = d; best = i; } }
+  const anchor = new THREE.Vector3(pos[best], pos[best + 1], pos[best + 2]);
+  g.userData = { n, fn, area, pos, center, anchor };
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .55, metalness: .15, side: THREE.DoubleSide }));
   m.userData.stats = classify(m, null);
   return m;
@@ -348,7 +404,7 @@ async function fetchMesh(id) {
 async function replaceMesh(p) {
   const mesh = await fetchMesh(p.id);
   p.group.remove(p.mesh); p.mesh.geometry.dispose();
-  p.mesh = mesh; p.group.add(mesh); p.colorMode = null;
+  p.mesh = mesh; p.group.add(mesh); p.colorMode = null; if (S.sel === p.id) drawOutline();
   if (S.sel === p.id) select(p.id);
 }
 
@@ -361,7 +417,7 @@ async function addPart(d) {
 }
 function dropParts() {
   for (const p of S.parts.values()) { scene.remove(p.group); p.mesh.geometry.disposeBoundsTree?.(); p.mesh.geometry.dispose(); p.sup?.dispose(); p.rib?.geometry.dispose(); }
-  S.parts.clear(); S.sel = null; S.reviewed.clear();
+  S.parts.clear(); S.sel = null; S.reviewed.clear(); $('#tags').innerHTML = ''; drawOutline();
 }
 // fresh = true — загрузить все детали заново; иначе обновить имеющиеся и дозагрузить только новые
 async function loadScene(fresh) {
@@ -380,7 +436,7 @@ async function loadScene(fresh) {
 
 // ответ сервера на правку: обновить деталь, при смене ориентации — перекачать сетку
 async function applyResult(r, opts = {}) {
-  if (!r.ok) { toast(r.message || 'Не получилось'); return false; }
+  if (!r.ok) { toast(r.message || 'Не получилось. Попробуйте ещё раз'); return false; }
   for (const id of r.mesh_changed || []) { const p = S.parts.get(id); if (p) await replaceMesh(p); }
   if (opts.full === false && r.part) {
     const p = S.parts.get(r.part.id); if (p) setSupports(p, r.part);
@@ -394,64 +450,106 @@ async function applyResult(r, opts = {}) {
 }
 
 // ================================================================== панель
+const no = (id) => id + 1;
+// имя файла можно переносить на новую строку после дефиса и подчёркивания — тогда оно видно целиком
+function setName(el, name) { el.textContent = ''; name.split(/(?<=[-_])/).forEach((t) => el.append(t, document.createElement('wbr'))); }
 function renderSide() {
   const sc = S.scene; if (!sc) return;
   for (const p of S.parts.values()) paintPart(p);
   if (S.problemsKey !== JSON.stringify(sc.problems)) { S.problemsKey = JSON.stringify(sc.problems); drawProblems(); }
   const has = sc.parts.length > 0;
-  $('#platform').hidden = !has; $('#save').hidden = !has;
+  for (const id of ['#parts', '#relayout', '#newplate']) $(id).hidden = !has;
   const bad = new Set(sc.problems.flatMap((p) => p.parts));
+  const h = Math.max(0, ...sc.parts.map((d) => d.bounds[1][2]));
+  $('#summary').textContent = has ? `${pl(sc.parts.length, 'деталь', 'детали', 'деталей')}, ${pl(sc.parts.reduce((a, d) => a + d.supports.length, 0), 'опора', 'опоры', 'опор')}\nВысота ${num(h)} мм, ${pl(Math.ceil(h / 0.02 - 1e-6), 'слой', 'слоя', 'слоёв')}` : 'Пока без деталей';
   $('#parts').innerHTML = '';
   for (const d of sc.parts) {
     const li = document.createElement('li');
     li.className = (S.sel === d.id ? 'on ' : '') + (bad.has(d.id) ? 'bad' : '');
-    li.innerHTML = `<span class="nm"><span class="t"></span><small></small></span><span class="cnt">${d.supports.length} опор${S.reviewed.has(d.id) ? '<span class="ok" title="Опоры просмотрены">✓</span>' : ''}</span>`;
-    li.querySelector('.t').textContent = d.name; li.querySelector('small').textContent = d.folder; li.title = d.source;
+    li.innerHTML = `<span class="no">${no(d.id)}</span><span class="t"></span><small></small>`;
+    setName(li.querySelector('.t'), d.name); li.title = d.source;
+    li.querySelector('small').textContent = `${pl(d.supports.length, 'опора', 'опоры', 'опор')}, папка ${d.folder}${S.reviewed.has(d.id) ? ', опоры просмотрены' : ''}`;
     li.onclick = () => (S.mode === 'supports' ? SE.show(SE.order.indexOf(d.id)) : select(d.id));
     $('#parts').append(li);
+    const tag = S.parts.get(d.id)?.tag;
+    if (tag) { tag.textContent = no(d.id); tag.className = `no${bad.has(d.id) ? ' bad' : ''}${S.sel === d.id ? ' on' : ''}`; }
   }
   $('#problems').innerHTML = '';
-  for (const pr of sc.problems) { const div = document.createElement('div'); div.textContent = pr.text; $('#problems').append(div); }
-  for (const f of sc.failed) { const div = document.createElement('div'); div.textContent = `${f}: не поместилась — уберите её и рассчитайте отдельной платформой`; $('#problems').append(div); }
+  const say = (t) => { const div = document.createElement('div'); div.textContent = t; $('#problems').append(div); };
+  // пары складываем вокруг детали, которая мешает сильнее всех: «2 пересекается с 3, 5, 7» — одна строка
+  for (const kind of ['пересекаются', 'ближе']) {
+    let pairs = sc.problems.filter((p) => p.parts.length > 1 && p.text.split(': ').pop().startsWith(kind)).map((p) => p.parts);
+    const gap = sc.problems.map((p) => p.text.match(/ближе ([\d.,]+ мм)/)?.[1]).find(Boolean);
+    while (pairs.length) {
+      const count = {}; pairs.flat().forEach((i) => { count[i] = (count[i] || 0) + 1; });
+      const main = pairs.flat().reduce((a, b) => (count[b] > count[a] || (count[b] === count[a] && b === S.sel) ? b : a));
+      const others = pairs.filter((p) => p.includes(main)).map((p) => no(p.find((i) => i !== main))).sort((a, b) => a - b).join(', ');
+      say(kind === 'ближе' ? `Деталь ${no(main)} слишком близко к ${others}, нужно ${gap}.` : `Деталь ${no(main)} пересекается с ${others}.`);
+      pairs = pairs.filter((p) => !p.includes(main));
+    }
+  }
+  for (const pr of sc.problems.filter((p) => p.parts.length === 1)) {
+    const who = pr.parts.map(no).join(' и '), what = pr.text.split(': ').pop();
+    const lost = pr.parts.length === 1 && sc.failed.includes(sc.parts.find((d) => d.id === pr.parts[0])?.name);
+    say(lost ? `Деталь ${who} не поместилась. Уберите её и напечатайте на другой платформе.` : `Деталь ${who} ${what}.`);
+  }
   const sel = sc.parts.find((d) => d.id === S.sel);
   $('#sel').hidden = !sel;
   if (sel) {
-    const t = sel.tilt[0] || sel.tilt[1] ? ` · повёрнута X ${+sel.tilt[0].toFixed(1)}° Y ${+sel.tilt[1].toFixed(1)}°` : '';
-    $('#sel-name').textContent = `${sel.name} · ${sel.angle.toFixed(0)}°${t}`;
+    setName($('#sel-name'), `${no(sel.id)}. ${sel.name}`);
     showStats(S.parts.get(sel.id)?.mesh.userData.stats);
   }
-  $('#edits').textContent = sc.edits ? `Правок техника: ${sc.edits} (сохранятся в edits.json)` : '';
   $('#undo').disabled = !sc.can_undo; $('#redo').disabled = !sc.can_redo;
-  $('#openout').hidden = !sc.output;
-  $('#plate-title').textContent = has ? `2. Платформа · ${sc.parts.length} дет.` : '2. Платформа';
+  renderSteps();
 }
-function showStats(st, live) {
-  if (!st) { $('#stats').innerHTML = ''; return; }
-  $('#stats').innerHTML = `${live ? 'При повороте: ' : ''}под опоры <b>${st.over.toFixed(0)} мм²</b> (плоско ${st.flat.toFixed(0)}) · высота <b>${st.height.toFixed(1)} мм</b> · место ${st.w.toFixed(1)} × ${st.d.toFixed(1)} мм`;
+// Синяя кнопка на экране одна — следующий шаг: отметили файлы — «В работу», иначе «Сохранить WZA»
+function renderSteps() {
+  const sc = S.scene, has = !!sc?.parts.length, picked = F.picked.size > 0;
+  $('#calc').classList.toggle('go', picked);
+  $('#build').classList.toggle('go', has && !picked && !sc.saved);
+  $('#build').disabled = !has || S.busy || sc.problems.length > 0;
+  $('#build').title = has && sc.problems.length ? 'Сначала исправьте то, что отмечено красным' : '';
+  $('#saved').hidden = !(has && sc.saved && sc.output);
+}
+function showStats(st) {
+  const d = S.scene?.parts.find((q) => q.id === S.sel);
+  if (!st || !d) { $('#stats').innerHTML = ''; return; }
+  const rows = [['Высота', `${num(st.height)} мм`], ['Площадь под опоры', `${num(st.over, 0)} мм²`], ['Место на платформе', `${num(st.w)} × ${num(st.d)} мм`]];
+  const t = d.tilt.map((v) => ((v + 180) % 360) - 180);
+  if (t[0] || t[1]) rows.push(['Наклон X и Y', `${num(t[0], 0)}° и ${num(t[1], 0)}°`]);
+  $('#stats').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
 }
 
 function select(id) {
   S.sel = id;
-  for (const p of S.parts.values()) {
-    const on = p.id === id;
-    p.mesh.material.emissive = new THREE.Color(on ? 0x1d4fa8 : 0x000000);
-    p.mesh.material.emissiveIntensity = on ? .22 : 0;
-    if (p.sup) p.sup.material = on ? supMatSel : supMat;
-  }
+  for (const p of S.parts.values()) if (p.sup) p.sup.material = p.id === id ? supMatSel : supMat;
   if (S.mode === 'rotate') RG.attach(id);
+  drawOutline();
   renderSide();
+  $('#parts li.on')?.scrollIntoView({ block: 'nearest' });
 }
 
 // ================================================================== файлы
 const F = { path: '', files: [], picked: new Set() };
-async function browse(path) {
+const natural = new Intl.Collator('ru', { numeric: true }).compare;      // 2, 10, 16 — а не 10, 16, 2
+async function browse(path, keep) {
   const r = await api.get('/api/browse?path=' + encodeURIComponent(path || ''));
-  F.path = r.path; F.parent = r.parent; F.files = r.files; F.picked = new Set();
-  $('#path').value = r.path;
+  const names = new Set(r.files.map((f) => f.name));
+  F.picked = new Set(keep ? [...F.picked].filter((n) => names.has(n)) : []);
+  F.path = r.path; F.parent = r.parent; F.files = r.files.sort((a, b) => natural(a.name, b.name));
+  $('#path').value = r.path; $('#path').hidden = true;
+  const win = r.path.includes('\\'), sep = win ? '\\' : '/', bits = r.path.split(/[\\/]/).filter(Boolean);
+  $('#crumbs').innerHTML = '';
+  bits.forEach((name, i) => {
+    if (i < bits.length - 3) return;                     // последние три папки, выше — стрелкой
+    const b = document.createElement('button'); b.textContent = name;
+    b.onclick = () => browse((win ? '' : '/') + bits.slice(0, i + 1).join(sep) + (win && i === 0 ? sep : ''));
+    $('#crumbs').append(b);
+  });
   $('#dirs').innerHTML = '';
-  for (const d of r.dirs) {
-    const li = document.createElement('li'); li.textContent = d;
-    li.onclick = () => browse(r.path ? (r.path.replace(/[\\/]$/, '') + (r.path.includes('\\') ? '\\' : '/') + d) : d);
+  for (const d of r.dirs.sort(natural)) {
+    const li = document.createElement('li'); li.innerHTML = '<svg><use href="#i-folder"/></svg><span></span>'; li.lastChild.textContent = d;
+    li.onclick = () => browse(r.path ? fullPath(d) : d);
     $('#dirs').append(li);
   }
   renderFiles();
@@ -462,9 +560,9 @@ function renderFiles() {
   $('#stls').innerHTML = '';
   for (const f of F.files) {
     const li = document.createElement('li');
-    li.innerHTML = `<input type="checkbox"><span class="nm"></span><span class="meta">${f.mtime} · ${(f.size / 1e6).toFixed(1)} МБ</span>`;
-    li.querySelector('.nm').textContent = f.name; li.title = f.name;
-    if (onPlate.has(fullPath(f.name))) { li.classList.add('used'); li.querySelector('.meta').textContent = 'на платформе'; }
+    li.innerHTML = `<input type="checkbox"><span class="nm"></span><span class="meta">${f.mtime}, ${num(f.size / 1e6)} МБ</span>`;
+    setName(li.querySelector('.nm'), f.name.replace(/\.stl$/i, '')); li.title = f.name;
+    if (onPlate.has(fullPath(f.name))) { li.classList.add('used'); li.querySelector('.meta').textContent = 'Уже на платформе'; }
     const cb = li.querySelector('input'); cb.checked = F.picked.has(f.name);
     cb.onclick = (e) => e.stopPropagation();
     cb.onchange = () => { cb.checked ? F.picked.add(f.name) : F.picked.delete(f.name); countPicked(); };
@@ -474,23 +572,28 @@ function renderFiles() {
   countPicked();
 }
 function countPicked() {
-  $('#picked').textContent = F.files.length ? `выбрано ${F.picked.size} из ${F.files.length}` : 'в папке нет STL';
-  $('#all').checked = F.files.length > 0 && F.picked.size === F.files.length;
-  $('#calc').disabled = F.picked.size === 0 || S.locked;
-  $('#calc').textContent = F.picked.size ? `В работу (${F.picked.size})` : 'В работу';
+  const n = F.picked.size;
+  $('#all-row').hidden = !F.files.length; $('#nofiles').hidden = F.files.length > 0;
+  $('#picked').textContent = n ? `Отмечено ${n} из ${F.files.length}` : `Отметить все, ${F.files.length} STL`;
+  $('#all').checked = n > 0 && n === F.files.length; $('#all').indeterminate = n > 0 && n < F.files.length;
+  $('#calc').disabled = n === 0 || S.locked;
+  $('#calc').textContent = n ? `В работу: ${pl(n, 'деталь', 'детали', 'деталей')}` : 'В работу';
+  renderSteps();
 }
 $('#all').onchange = (e) => { F.picked = new Set(e.target.checked ? F.files.map((f) => f.name) : []); renderFiles(); };
 $('#up').onclick = () => F.parent !== undefined && browse(F.parent);
-$('#go').onclick = () => browse($('#path').value);
-$('#path').onkeydown = (e) => { if (e.key === 'Enter') browse($('#path').value); };
+$('#editpath').onclick = () => { const i = $('#path'); i.hidden = !i.hidden; if (!i.hidden) { i.focus(); i.select(); } };
+// вернулись в окно из exocad — показать новые файлы в этой папке, галочки сохранить
+window.addEventListener('focus', () => { if (F.path && $('#path').hidden) browse(F.path, true); });
+$('#path').onkeydown = (e) => { if (e.key === 'Enter') browse($('#path').value); if (e.key === 'Escape') { $('#path').value = F.path; $('#path').hidden = true; } };
 // вопрос с кнопками: ask('текст', [['Подпись', значение], …]) → значение или null, если закрыли
-function ask(text, buttons) {
+function ask(text, buttons, danger) {
   return new Promise((done) => {
     const box = $('#ask'); $('#ask-text').textContent = text; $('#ask-btns').innerHTML = '';
     const close = (v) => { box.hidden = true; window.removeEventListener('keydown', esc, true); done(v); };
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
     buttons.concat([['Отмена', null]]).forEach(([label, val], i) => {
-      const b = document.createElement('button'); b.textContent = label; if (i === 0) b.className = 'primary-s';
+      const b = document.createElement('button'); b.textContent = label; if (i === 0) b.className = 'first' + (danger ? ' danger' : '');
       b.onclick = () => close(val); $('#ask-btns').append(b);
     });
     box.hidden = false; window.addEventListener('keydown', esc, true); $('#ask-btns button').focus();
@@ -503,7 +606,7 @@ async function newPlatform() {
   return true;
 }
 $('#newplate').onclick = async () => {
-  if (!S.scene.saved && await ask('Платформа не сохранена. Убрать с неё все детали и начать новую?', [['Начать новую', 1]]) !== 1) return;
+  if (!S.scene.saved && await ask('Платформа не сохранена. Убрать с неё все детали и начать новую?', [['Начать новую', 1]], true) !== 1) return;
   await newPlatform();
 };
 // «В работу»: отмеченные файлы добавляются к тем, что уже на платформе; папку потом можно сменить и добавить ещё
@@ -516,7 +619,7 @@ $('#calc').onclick = async () => {
   const have = new Set((S.scene?.parts || []).map((d) => d.source));
   const dup = files.filter((f) => have.has(f));
   if (dup.length) {
-    const a = await ask(`Уже на платформе: ${dup.map((f) => f.split(/[\\/]/).pop()).join(', ')}. Добавить ещё одну копию?`, [['Добавить копию', 'copy'], ...(dup.length < files.length ? [['Только остальные', 'rest']] : [])]);
+    const a = await ask(`Уже на платформе: ${dup.map((f) => f.split(/[\\/]/).pop()).join(', ')}. Добавить ещё раз?`, [['Добавить копию', 'copy'], ...(dup.length < files.length ? [['Только остальные', 'rest']] : [])]);
     if (!a) return;
     if (a === 'rest') files = files.filter((f) => !have.has(f));
   }
@@ -532,10 +635,14 @@ async function poll() {
   const s = await api.get('/api/status');
   $('#stage').textContent = s.stage || '';
   $('#barfill').style.width = `${Math.round((s.progress || 0) * 100)}%`;
-  $('#msg').textContent = s.error || s.message || '';
-  $('#msg').className = s.error ? 'err' : '';
+  $('#msg').textContent = s.busy ? s.message || '' : '';
+  $('#status').hidden = !s.busy;
+  $('#status').classList.toggle('side', S.parts.size > 0);     // не закрывать детали, когда с ними уже работают
+  const ended = S.busy && !s.busy;
+  if (!S.busy && s.busy) fail('');
+  S.busy = s.busy;
   S.locked = s.busy && !s.adding;                    // пока детали добавляются, можно ставить в очередь ещё
-  $$('#build, #relayout, #newplate').forEach((b) => (b.disabled = s.busy));
+  $$('#relayout, #newplate').forEach((b) => (b.disabled = s.busy));
   countPicked();
   const hands = drag || SE.st || RG.st;               // не дёргать сцену, пока техник что-то тянет
   if (s.rev !== S.rev && !hands) {
@@ -543,6 +650,7 @@ async function poll() {
     await loadScene(false);
     if (first && S.mode === 'select') setView('top');
   }
+  if (ended) { if (s.error) fail(s.error); else if (s.message) toast(s.message, 5000); }     // сначала новая картинка, потом слова
   clearTimeout(S.pollTimer);
   if (s.busy || s.rev !== S.rev) S.pollTimer = setTimeout(poll, 400);
 }
@@ -559,17 +667,23 @@ $('#sel').addEventListener('click', async (e) => {
     if (b.dataset.axis === 'z') applyResult(await api.post('/api/rotate', { part: id, deg }));
     else if (await confirmReset(id)) { toast('Поворачиваю, опоры считаются заново…'); await applyResult(await api.post('/api/orient', { part: id, axis: b.dataset.axis, deg })); afterOrient(id); }
   }
-  if (act === 'regen') applyResult(await api.post('/api/regenerate', { part: id }));
-  if (act === 'remove') {
-    if (!confirm('Убрать деталь с платформы? Вернуть можно только новым расчётом.')) return;
-    const r = await api.post('/api/remove_part', { part: id });
-    if (r.ok) { S.sel = null; await loadScene(true); }
-  }
+  if (act === 'regen' && await keepEdits(id)) applyResult(await api.post('/api/regenerate', { part: id }));
+  if (act === 'remove') removePart(id);
 });
+async function removePart(id) {
+  const d = S.scene.parts.find((q) => q.id === id);
+  if (!d || await ask(`Убрать с платформы деталь ${no(id)}, ${d.name}?${d.edited ? ' Ручные правки её опор пропадут.' : ''}`, [['Убрать', 1]], true) !== 1) return;
+  const r = await api.post('/api/remove_part', { part: id });
+  if (r.ok) await loadScene(true); else toast(r.message);
+}
 function afterOrient(id) { if (S.mode === 'rotate') RG.attach(id); }
+async function keepEdits(id) {
+  const d = S.scene.parts.find((q) => q.id === id);
+  return !d?.edited || await ask('Опоры этой детали поправлены вручную. Расставить их заново? Вернуть прежние можно через Ctrl+Z.', [['Расставить заново', 1]]) === 1;
+}
 async function confirmReset(id) {
   const d = S.scene.parts.find((q) => q.id === id);
-  return !d || !d.edited || confirm('У этой детали есть ручные правки опор. После поворота опоры будут расставлены заново, правки пропадут (Ctrl+Z вернёт). Продолжить?');
+  return !d || !d.edited || await ask('У этой детали опоры поправлены вручную. После наклона программа расставит их заново. Вернуть прежние можно через Ctrl+Z.', [['Наклонить', 1]]) === 1;
 }
 $('#relayout').onclick = async () => { const r = await api.post('/api/autolayout'); if (!r.ok) return toast(r.message); poll(); };
 $('#build').onclick = async () => { const r = await api.post('/api/build', { out: $('#out').value }); if (!r.ok) return toast(r.message); poll(); };
@@ -595,10 +709,16 @@ function setMode(m) {
   document.body.classList.toggle('mode-select', m === 'select');
   $$('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
   setControlsFor(m);
-  $('#rothelp').hidden = m !== 'rotate';
   canvas.style.cursor = 'default';
   if (m === 'supports') SE.enter();
-  if (m === 'rotate' && S.sel !== null) RG.attach(S.sel);
+  hud(''); renderHelp(); drawOutline();
+  if (m === 'rotate') {
+    if (S.sel === null && S.parts.size) S.sel = S.parts.keys().next().value;
+    // строго сверху кольца X и Y видны с ребра — взяться не за что, поэтому сразу вид под углом
+    if (Math.abs(new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).z) > 0.95) setView('iso');
+    if (S.sel !== null) { RG.attach(S.sel); renderSide(); }
+  }
+  if (prev === 'rotate' && m === 'select') setView('top');
   for (const p of S.parts.values()) { updateSupportVisibility(p); paintPart(p); }
   if (probGroup) probGroup.visible = m === 'select';
 }
@@ -607,6 +727,25 @@ $$('#views button').forEach((b) => (b.onclick = () => { if (S.mode === 'supports
 $('#t-hl').onchange = (e) => { S.hl = e.target.checked; applyHighlight(); };
 $('#t-sup').onchange = (e) => { S.showSup = e.target.checked; for (const p of S.parts.values()) updateSupportVisibility(p); };
 $('#t-rib').onchange = (e) => { S.showRib = e.target.checked; for (const p of S.parts.values()) updateSupportVisibility(p); };
+
+// кнопки сверху на узком экране переносятся на второй ряд — панель опор и угол ставим под ними
+new ResizeObserver(() => $('#view').style.setProperty('--under', `${$('#toolbar').offsetHeight + 22}px`)).observe($('#toolbar'));
+
+// Подсказка по мыши и клавишам для текущего режима
+const HELP = {
+  select: ['На платформе', [['Тянуть деталь', 'двигать'], ['Стрелки', 'двигать по 0,5 мм, с Shift по 5'], ['R', 'повернуть на 15°'], ['Delete', 'убрать деталь'], ['Правая кнопка', 'двигать вид'], ['Колесо', 'приблизить']]],
+  rotate: ['Поворот детали', [['Щелчок', 'выбрать деталь'], ['Тянуть кольцо', 'повернуть по 5°'], ['с Shift', 'по 1°'], ['с Ctrl', 'без шага'], ['Мимо детали', 'вращать вид']]],
+  supports: ['Правка опор', [['Щелчок', 'поставить опору'], ['Тянуть точку', 'перенести'], ['Левая + правая', 'удалить опору, или Delete'], ['Правая кнопка', 'вращать деталь'], ['Средняя', 'двигать вид'], ['Колесо', 'приблизить'], ['N и P', 'следующая и прошлая деталь']]],
+};
+let helpOpen = innerWidth >= 1700 && innerHeight >= 850;      // на небольшом экране закрывала бы платформу
+function renderHelp() {
+  const [title, rows] = HELP[S.mode];
+  $('#help-title').textContent = title;
+  $('#help-list').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+  $('#help').hidden = !helpOpen; $('#help-q').hidden = helpOpen;
+}
+$('#help-x').onclick = () => { helpOpen = false; renderHelp(); };
+$('#help-q').onclick = () => { helpOpen = true; renderHelp(); };
 
 // ================================================================== мышь: общее
 const ray = new THREE.Raycaster();
@@ -699,7 +838,7 @@ const SE = {
   probeBusy: false, probeNext: null,
 
   async enter() {
-    $('#supbar').hidden = false; $('#suphelp').hidden = false;
+    $('#supbar').hidden = false;
     const ids = [...S.parts.keys()];
     $('#sb-info').textContent = 'Проверяю покрытие опорами…';
     const g = await Promise.all(ids.map((id) => api.get(`/api/gaps/${id}`)));
@@ -711,7 +850,7 @@ const SE = {
   },
   exit() {
     SE.clear();
-    $('#supbar').hidden = true; $('#suphelp').hidden = true;
+    $('#supbar').hidden = true;
     for (const p of S.parts.values()) { p.group.visible = true; }
     if (plateGroup) plateGroup.visible = true;
     SE.p = null; SE.st = null;
@@ -727,7 +866,7 @@ const SE = {
     SE.vis = null; SE.hover = -1;
   },
   async show(i) {
-    if (!SE.order.length || i < 0) return;
+    if (!SE.order.length) return;
     SE.i = (i + SE.order.length) % SE.order.length;
     SE.clear();
     const id = SE.order[SE.i];
@@ -743,7 +882,8 @@ const SE = {
     const p = SE.p; if (!p) return;
     const box = new THREE.Box3().setFromObject(p.mesh);
     const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
-    frame(c, new THREE.Vector2(sz.x, sz.y), VIEWS[v] || VIEWS.bottom);
+    frame(c, new THREE.Vector2(sz.x, sz.y).multiplyScalar(1.12), VIEWS[v] || VIEWS.bottom);
+    markView(v);
   },
   async redraw() {
     const p = SE.p; if (!p) return;
@@ -772,9 +912,9 @@ const SE = {
   info() {
     const p = SE.p; if (!p) return;
     const n = SE.gaps.spots || 0;
-    $('#sb-info').innerHTML = `Деталь <b>${SE.i + 1} из ${SE.order.length}</b> · <b></b> · ${p.data.supports.length} опор` +
-      (n ? ` · <span class="gap">${n} ${n === 1 ? 'пробел' : n < 5 ? 'пробела' : 'пробелов'}</span>` : ' · пробелов нет');
-    $('#sb-info').querySelectorAll('b')[1].textContent = p.data.name;
+    $('#sb-info').innerHTML = `<b></b><small>${SE.i + 1} из ${SE.order.length}, ${pl(p.data.supports.length, 'опора', 'опоры', 'опор')}, ` +
+      (n ? `<span class="gap">${pl(n, 'место', 'места', 'мест')} без опоры</span>` : 'всё покрыто') + '</small>';
+    setName($('#sb-info b'), `${no(p.id)}. ${p.data.name}`);
   },
   // ближайшая опора к курсору на экране: в пределах самой точки + 4 пикселя, но не меньше 8
   nearest(ev) {
@@ -887,13 +1027,13 @@ const SE = {
     if (st.kind === 'drag') {
       if (!st.moved || !st.pt) { SE.restore(st.idx); return; }
       const r = await api.post('/api/move_support', { part: SE.p.id, index: st.idx, x: st.pt.x, y: st.pt.y, z: st.pt.hit ? st.pt.z : null, ribs: false });
-      if (!r.ok) { SE.restore(st.idx); toast(r.message || 'Сюда нельзя — опора осталась на месте'); return; }
+      if (!r.ok) { SE.restore(st.idx); tip(r.message || 'Сюда нельзя, опора осталась на месте', ev); return; }
       await SE.done(r);
     } else if (st.kind === 'add') {
       if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) > 4) return;
-      const pt = SE.cursorWorld(ev); if (!pt) return;
+      const pt = SE.cursorWorld(ev); if (!pt) { tip('Здесь нет детали', ev); return; }
       const r = await api.post('/api/add_support', { part: SE.p.id, x: pt.x, y: pt.y, z: pt.hit ? pt.z : null, ribs: false });
-      if (!r.ok) { toast(r.message); return; }
+      if (!r.ok) { tip(r.message, ev); return; }
       await SE.done(r);
     }
   },
@@ -993,13 +1133,14 @@ const RG = {
       const now = performance.now();
       if (now - RG.lastStats > 120) {              // подсветка и цифры не чаще ~8 раз в секунду
         RG.lastStats = now;
-        showStats(classify(p.mesh, new THREE.Matrix3().setFromMatrix4(R)), true);
+        showStats(classify(p.mesh, new THREE.Matrix3().setFromMatrix4(R)));
       }
     }
-    $('#stage').textContent = `Поворот вокруг ${RG.st.axis.toUpperCase()}: ${d.toFixed(step ? 0 : 1)}°`;
+    hud(`${RG.st.axis.toUpperCase()}  ${num(d, step ? 0 : 1)}°`);
   },
   async up() {
     const st = RG.st; if (!st) return;
+    hud('');
     RG.st = null; controls.enabled = true; canvas.style.cursor = 'default';
     const p = RG.p, id = p.id;
     const reset = () => {
@@ -1009,16 +1150,15 @@ const RG = {
     if (Math.abs(st.deg) < 1e-6) { reset(); return; }
     if (st.axis === 'z') {
       await applyResult(await api.post('/api/rotate', { part: id, absolute: st.angle0 + st.deg }), { full: false });
-      $('#stage').textContent = 'Готово';
       return;
     }
     if (!(await confirmReset(id))) { reset(); return; }
-    $('#stage').textContent = 'Опоры считаются заново…';
+    hud('Считаю опоры');
     const r = await api.post('/api/orient', { part: id, axis: st.axis, deg: st.deg });
     reset();
     await applyResult(r);
     RG.attach(id);
-    $('#stage').textContent = 'Готово';
+    hud('');
   },
 };
 
@@ -1054,7 +1194,7 @@ window.addEventListener('pointerup', async (ev) => {
 });
 
 window.addEventListener('keydown', async (e) => {
-  if (e.target.tagName === 'INPUT') return;
+  if (e.target.matches('input:not([type=checkbox])') || !$('#ask').hidden) return;
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'я')) { e.preventDefault(); return undoRedo(e.shiftKey ? 'redo' : 'undo'); }
   if ((e.ctrlKey || e.metaKey) && (k === 'y' || k === 'н')) { e.preventDefault(); return undoRedo('redo'); }
@@ -1070,6 +1210,7 @@ window.addEventListener('keydown', async (e) => {
     return;
   }
   if (S.sel === null) return;
+  if (k === 'delete') return removePart(S.sel);
   const p = S.parts.get(S.sel);
   if (k === 'r' || k === 'к') return applyResult(await api.post('/api/rotate', { part: S.sel, deg: e.shiftKey ? -15 : 15 }), { full: false });
   const step = e.shiftKey ? 5 : 0.5;
@@ -1078,7 +1219,12 @@ window.addEventListener('keydown', async (e) => {
 });
 
 // ================================================================== старт
-function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); }
+function loop() {
+  controls.update();
+  outlineMat.uniforms.px.value.set(5 / canvas.clientWidth, 5 / canvas.clientHeight);     // 2,5 пикселя
+  renderer.render(scene, camera); moveTags(); requestAnimationFrame(loop);
+}
+renderHelp();
 resize(); setView('top'); loop();
 (async () => {
   const d = await api.get('/api/defaults');
